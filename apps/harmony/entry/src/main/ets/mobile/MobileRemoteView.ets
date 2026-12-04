@@ -139,11 +139,9 @@ export struct MobileRemoteView {
     }
     this.shortcutPanel = false; this.computerKeyboard = false;
     this.keyboard = true; this.imeShown = false;
-    let windowId: number | undefined = undefined;
-    try { windowId = this.imeWindow?.getWindowProperties().id; } catch { /* Use the focused window. */ }
-    this.system.open(windowId).then((ok: boolean) => {
-      if (!this.keyboard || !this.systemKeyboard) return;
-      if (!ok) { this.controller?.toast(tr("无法调出系统键盘")); this.openKeyboard(false); return; }
+    this.system.open().then((failure: string) => {
+      if (!this.keyboard || !this.systemKeyboard || failure === 'cancelled') return;
+      if (failure) { this.controller?.toast(`${tr("无法调出系统键盘")}（${failure}）`); this.openKeyboard(false); return; }
       // Attaching does not always raise the keyboard, for example right after the app regains focus.
       if (this.imeTimer >= 0) clearTimeout(this.imeTimer);
       this.imeTimer = setTimeout(() => {

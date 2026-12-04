@@ -1,4 +1,5 @@
 import { inputMethod } from '@kit.IMEKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 
 export interface SystemKeyboardSink {
   text: (text: string) => void;
@@ -17,24 +18,34 @@ export class RemoteSystemKeyboard {
 
   constructor(sink: SystemKeyboardSink) { this.sink = sink; }
 
-  async open(windowId?: number): Promise<boolean> {
+  // Resolves to '' once the input method is bound, or to the step and error code that failed.
+  async open(): Promise<string> {
     const generation = ++this.generation;
-    try {
-      const controller = this.controller ?? inputMethod.getController();
-      this.controller = controller;
-      this.listen(controller);
-      const config: inputMethod.TextConfig = {
-        inputAttribute: { textInputType: inputMethod.TextInputType.TEXT, enterKeyType: inputMethod.EnterKeyType.UNSPECIFIED }
-      };
-      if (windowId !== undefined) config.windowId = windowId;
-      await controller.attach(true, config);
-      if (generation !== this.generation) { this.release(controller); return false; }
-      this.attached = true;
-      return true;
-    } catch {
-      if (generation === this.generation && this.controller) this.release(this.controller);
-      return false;
+    const config: inputMethod.TextConfig = {
+      inputAttribute: { textInputType: inputMethod.TextInputType.TEXT, enterKeyType: inputMethod.EnterKeyType.UNSPECIFIED }
+    };
+    let failure = '';
+    // The window may still be taking focus right after a menu closes, so attaching gets a few tries.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise<void>((resolve: () => void) => setTimeout(resolve, 150));
+      if (generation !== this.generation) return 'cancelled';
+      let step = 'attach';
+      try {
+        const controller = this.controller ?? inputMethod.getController();
+        this.controller = controller;
+        await controller.attach(true, config);
+        if (generation !== this.generation) { this.release(controller); return 'cancelled'; }
+        // The event subscriptions throw 12800009 unless the client is already attached.
+        step = 'listen';
+        this.listen(controller);
+        this.attached = true;
+        return '';
+      } catch (error) {
+        failure = `${step} ${(error as BusinessError).code}`;
+        if (generation === this.generation && this.controller) this.release(this.controller);
+      }
     }
+    return failure;
   }
 
   // Attaching does not always raise the panel; ask for it again.
@@ -49,11 +60,15 @@ export class RemoteSystemKeyboard {
 
   private release(controller: inputMethod.InputMethodController): void {
     this.attached = false;
-    try {
-      controller.off('insertText'); controller.off('deleteLeft'); controller.off('deleteRight');
-      controller.off('sendFunctionKey'); controller.off('moveCursor'); controller.off('sendKeyboardStatus');
-      controller.off('getLeftTextOfCursor'); controller.off('getRightTextOfCursor'); controller.off('getTextIndexAtCursor');
-    } catch { /* Not registered. */ }
+    try { controller.off('insertText'); } catch { /* Not registered. */ }
+    try { controller.off('deleteLeft'); } catch { /* Not registered. */ }
+    try { controller.off('deleteRight'); } catch { /* Not registered. */ }
+    try { controller.off('sendFunctionKey'); } catch { /* Not registered. */ }
+    try { controller.off('moveCursor'); } catch { /* Not registered. */ }
+    try { controller.off('sendKeyboardStatus'); } catch { /* Not registered. */ }
+    try { controller.off('getLeftTextOfCursor'); } catch { /* Not registered. */ }
+    try { controller.off('getRightTextOfCursor'); } catch { /* Not registered. */ }
+    try { controller.off('getTextIndexAtCursor'); } catch { /* Not registered. */ }
     controller.detach().catch(() => {});
   }
 
