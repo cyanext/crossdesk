@@ -84,6 +84,8 @@ export struct MobileRemoteView {
   private orbViewVisible: boolean = false;
   private orbTimer: number = -1;
   private barTouches: Map<number, TouchObject> = new Map();
+  // 虚拟鼠标键按下的时间。按住不满 300ms 时手指的移动不带动指针，避免点按时的抖动变成拖拽
+  private barDownAt: Map<number, number> = new Map();
   private wheelY: number = 0;
   private keyboardOriginX: number = 0;
   private keyboardOriginY: number = 0;
@@ -252,11 +254,11 @@ export struct MobileRemoteView {
     const previous = this.barTouches.get(button);
     const p = previous ? event.changedTouches.find((t: TouchObject) => t.id === previous.id) : event.changedTouches[0];
     if (event.type === TouchType.Cancel) {
-      this.barTouches.delete(button);
+      this.barTouches.delete(button); this.barDownAt.delete(button);
       if (button !== 1) this.mouse.button(button === 0, false);
     } else if (!p) return;
     else if (event.type === TouchType.Down && !previous) {
-      this.barTouches.set(button, p);
+      this.barTouches.set(button, p); this.barDownAt.set(button, Date.now());
       if (button === 1) this.wheelY = p.screenY;
       this.physicalCursor = false;
       if (button === 1) this.mouse.aimVirtualPointer();
@@ -266,12 +268,13 @@ export struct MobileRemoteView {
         const delta = p.screenY - this.wheelY;
         this.wheelPhase = (this.wheelPhase + (p.screenY - previous.screenY) * 0.65) % 5;
         if (Math.abs(delta) > 8) { this.mouse.scroll(delta); this.wheelY = p.screenY; }
-      } else if (this.mouse.held() && (p.screenX !== previous.screenX || p.screenY !== previous.screenY)) {
+      } else if (this.mouse.held() && (p.screenX !== previous.screenX || p.screenY !== previous.screenY) &&
+        Date.now() - (this.barDownAt.get(button) ?? 0) >= 300) {
         this.moveMouseBar(p.screenX - previous.screenX, p.screenY - previous.screenY);
       }
       this.barTouches.set(button, p);
     } else if (event.type === TouchType.Up && previous) {
-      this.barTouches.delete(button);
+      this.barTouches.delete(button); this.barDownAt.delete(button);
       if (button !== 1) this.mouse.button(button === 0, false);
     }
     this.leftHeld = this.mouse.left; this.rightHeld = this.mouse.right;
