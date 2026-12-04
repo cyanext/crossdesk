@@ -69,7 +69,7 @@ export class MobilePlatform {
         templateType: PiPWindow.PiPTemplateType.VIDEO_LIVE, contentWidth: width, contentHeight: height,
         controlGroups: [PiPWindow.VideoLiveControlGroup.MUTE_SWITCH] });
       if (generation !== this.generation || !this.active) return;
-      this.pip = pip; pip.setAutoStartEnabled(!this.choosing);
+      this.pip = pip; this.pipSize = ''; pip.setAutoStartEnabled(!this.choosing);
       this.setMuted(this.muted);
       pip.on('controlEvent', (event: PiPWindow.ControlEventParam) => {
         if (generation === this.generation && event.controlType === PiPWindow.PiPControlType.MUTE_SWITCH)
@@ -95,7 +95,11 @@ export class MobilePlatform {
     try { this.pip?.updatePiPControlStatus(PiPWindow.PiPControlType.MUTE_SWITCH,
       muted ? PiPWindow.PiPControlStatus.PAUSE : PiPWindow.PiPControlStatus.PLAY); } catch {}
   }
-  videoSize(width: number, height: number): void { try { this.pip?.updateContentSize(width, height); } catch { /* Not supported on this device. */ } }
+  private pipSize: string = '';
+  videoSize(width: number, height: number): void {
+    const size = `${width}x${height}`; if (!this.pip || size === this.pipSize) return;
+    try { this.pip.updateContentSize(width, height); this.pipSize = size; } catch { /* Not supported on this device. */ }
+  }
   async background(): Promise<void> {
     this.foreground = false; this.release(); this.cancelRequests();
     this.onVisibility(this.pipActive);
@@ -118,7 +122,7 @@ export class MobilePlatform {
   disconnect(): void {
     this.autoLandscape = false;
     this.active = false; this.choosing = false; this.generation++; this.cancelRequests();
-    const pip = this.pip; this.pip = undefined; this.pipActive = false;
+    const pip = this.pip; this.pip = undefined; this.pipSize = ''; this.pipActive = false;
     if (pip) { try { pip.setAutoStartEnabled(false); pip.stopPiP().catch(() => {}); } catch { /* Already stopped. */ } }
     this.backgroundQueue = this.backgroundQueue.then(async () => {
       if (this.backgroundActive) { this.backgroundActive = false; try { await backgroundTaskManager.stopBackgroundRunning(this.context); } catch {} }
