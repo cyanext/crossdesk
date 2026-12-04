@@ -37,6 +37,11 @@ export class RemoteSystemKeyboard {
     }
   }
 
+  // Attaching does not always raise the panel; ask for it again.
+  show(): void {
+    this.controller?.showTextInput().catch(() => {});
+  }
+
   close(): void {
     this.generation++;
     if (this.controller) this.release(this.controller);

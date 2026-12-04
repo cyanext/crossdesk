@@ -13,10 +13,13 @@ import { window } from '@kit.ArkUI';
 interface KeyRow { keys: string[]; }
 interface WarningObstacle { x: number; y: number; width: number; height: number; }
 // 鼠标键做成几个独立的圆形浮钮，位置固定，不跟着指针走
-const mouseButtonSize: number = 60;
-const wheelWidth: number = 44;
-const wheelHeight: number = 156;
-const toolbarHeight: number = 62;
+const mouseButtonSize: number = 46;
+const wheelWidth: number = 34;
+const wheelHeight: number = 116;
+const toolbarHeight: number = 46;
+// 浮层统一用半透明，尽量少挡画面
+const panelIdle: string = '#5CC3C7CE';
+const panelHeld: string = '#CC2E7ADB';
 const systemBarHeight: number = 48;
 @Component
 export struct MobileRemoteView {
@@ -44,6 +47,9 @@ export struct MobileRemoteView {
   @State private systemKeyboard: boolean = true;
   @State private imeHeight: number = 0;
   @State private windowHeight: number = 0;
+  @State private rootHeight: number = 0;
+  private rootGlobalY: number = 0;
+  private imeTimer: number = -1;
   private imeShown: boolean = false;
   private imeWindow?: window.Window;
   private imeListener: (height: number) => void = (height: number): void => this.imeChanged(height);
@@ -101,13 +107,24 @@ export struct MobileRemoteView {
     const ui = this.getUIContext();
     try { this.windowHeight = ui.px2vp(this.imeWindow?.getWindowProperties().windowRect.height ?? 0); } catch { this.windowHeight = 0; }
     this.imeHeight = ui.px2vp(height);
-    if (height > 0) this.imeShown = true;
+    if (height > 0) { this.imeShown = true; if (this.imeTimer >= 0) { clearTimeout(this.imeTimer); this.imeTimer = -1; } }
     else if (this.imeShown) {
       // The user hid the IME with its own button, the back gesture or by leaving the app.
       this.imeShown = false;
       if (this.keyboard && this.systemKeyboard) this.closeKeyboard();
     }
-    this.systemBounds();
+    this.fit();
+  }
+  // 输入法盖住本页底部多少。页面本身被系统缩过时这里就是 0
+  private imeOverlap(): number {
+    if (!this.keyboard || !this.systemKeyboard || this.imeHeight <= 0 || this.windowHeight <= 0 || this.rootHeight <= 0) return 0;
+    const covered = this.rootGlobalY + this.rootHeight - (this.windowHeight - this.imeHeight);
+    return clamp(covered, 0, Math.max(0, this.rootHeight - systemBarHeight - 120));
+  }
+  private barHeight(): number { return this.keyboard && this.systemKeyboard ? systemBarHeight : toolbarHeight; }
+  // 输入法弹出时画面收到上半屏，不被键盘盖住
+  private videoAreaHeight(): number {
+    return Math.max(1, this.rootHeight - this.barHeight() - this.imeOverlap());
   }
   private openKeyboard(system: boolean): void {
     this.menu = ''; this.modifiers = []; this.shift = false;
@@ -121,32 +138,27 @@ export struct MobileRemoteView {
       this.keyboard = true; return;
     }
     this.shortcutPanel = false; this.computerKeyboard = false;
-    this.keyboard = true; this.imeShown = false; this.systemBounds();
+    this.keyboard = true; this.imeShown = false;
     let windowId: number | undefined = undefined;
     try { windowId = this.imeWindow?.getWindowProperties().id; } catch { /* Use the focused window. */ }
     this.system.open(windowId).then((ok: boolean) => {
-      if (ok || !this.keyboard || !this.systemKeyboard) return;
-      this.controller?.toast(tr("无法调出系统键盘"));
-      this.openKeyboard(false);
+      if (!this.keyboard || !this.systemKeyboard) return;
+      if (!ok) { this.controller?.toast(tr("无法调出系统键盘")); this.openKeyboard(false); return; }
+      // Attaching does not always raise the keyboard, for example right after the app regains focus.
+      if (this.imeTimer >= 0) clearTimeout(this.imeTimer);
+      this.imeTimer = setTimeout(() => {
+        this.imeTimer = -1;
+        if (this.keyboard && this.systemKeyboard && this.imeHeight <= 0) this.system.show();
+      }, 700);
     });
   }
   private closeKeyboard(): void {
+    if (this.imeTimer >= 0) { clearTimeout(this.imeTimer); this.imeTimer = -1; }
     this.system.close();
-    this.keyboard = false; this.modifiers = []; this.shift = false; this.imeShown = false;
-    this.viewport.setKeyboardBounds(); this.applyViewport();
-  }
-  private systemBarY(): number {
-    const imeTop = this.imeHeight > 0 && this.windowHeight > 0 ? this.windowHeight - this.imeHeight - this.viewGlobal.y : this.viewHeight;
-    return clamp(imeTop - systemBarHeight, 0, Math.max(0, this.viewHeight - systemBarHeight));
-  }
-  private systemBounds(): void {
-    if (!this.keyboard || !this.systemKeyboard) return;
-    const y = this.systemBarY();
-    this.viewport.setKeyboardBounds({ x: 0, y: y, width: this.viewWidth, height: this.viewHeight - y });
-    this.applyViewport();
+    this.keyboard = false; this.modifiers = []; this.shift = false; this.imeShown = false; this.imeHeight = 0;
+    this.viewport.setKeyboardBounds(); this.fit();
   }
   private keyboardRect(): WarningObstacle {
-    if (this.systemKeyboard) { const y = this.systemBarY(); return { x: 0, y: y, width: this.viewWidth, height: this.viewHeight - y }; }
     const kb = this.keyboardPosition();
     return { x: kb.x, y: kb.y, width: this.keyboardWidth(), height: this.keyboardHeight };
   }
@@ -336,7 +348,7 @@ export struct MobileRemoteView {
     const videoBottom = this.videoTop + this.videoHeight * (1 + this.zoom) / 2;
     let y = this.state.hasFrame ? Math.min(videoBottom + gap, lowest) : lowest;
     const obstacles: WarningObstacle[] = [];
-    if (this.keyboard) obstacles.push(this.keyboardRect());
+    if (this.keyboard && !this.systemKeyboard) obstacles.push(this.keyboardRect());
     if (this.showMouseBar()) obstacles.push({ x: 0, y: this.mouseButtonY(), width: 2 * mouseButtonSize + 40, height: mouseButtonSize });
     for (const control of obstacles.sort((a: WarningObstacle, b: WarningObstacle) => b.y - a.y)) {
       if (x < control.x + control.width && x + width > control.x &&
@@ -585,73 +597,68 @@ export struct MobileRemoteView {
   @Builder
   SystemKeyboardBar() {
     Row({ space: 2 }) {
-      Button('⌘', { type: ButtonType.Normal }).width(44).height(44).fontSize(15).padding(0).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
+      Button('⌘', { type: ButtonType.Normal }).width(36).height(36).fontSize(14).padding(0).fontColor('#FFFFFF').backgroundColor(Color.Transparent)
         .accessibilityText(tr('电脑键盘')).onClick(() => { this.computerKeyboard = true; this.openKeyboard(false); })
       Scroll() {
         Row({ space: 4 }) {
           ForEach(this.pinnedShortcuts, (item: RemoteShortcut) => {
-            Button(item.title(), { type: ButtonType.Normal }).height(44).constraintSize({ minWidth: 44 }).fontSize(13)
-              .padding({ left: 10, right: 10 }).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
+            Button(item.title(), { type: ButtonType.Normal }).height(36).constraintSize({ minWidth: 36 }).fontSize(12)
+              .padding({ left: 9, right: 9 }).fontColor('#FFFFFF').backgroundColor(Color.Transparent)
               .accessibilityText(`${item.title()}, ${item.chord()}`).onClick(() => this.sendShortcut(item))
           }, (item: RemoteShortcut) => item.id)
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1)
-      Button('•••', { type: ButtonType.Normal }).width(44).height(44).padding(0).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
+      Button('•••', { type: ButtonType.Normal }).width(36).height(36).padding(0).fontColor('#FFFFFF').backgroundColor(Color.Transparent)
         .accessibilityText(tr('更多快捷键')).onClick(() => { this.openKeyboard(false); this.shortcutPanel = true; })
-      MobileIconButton({ icon: 'close', label: tr('收起键盘'), iconExtent: 44, iconSize: 20, buttonFill: '#D1D6DE', action: () => this.closeKeyboard() })
-    }.width(this.viewWidth).height(systemBarHeight).padding({ left: 4, right: 4 }).backgroundColor('#D1D6DE')
-      .position({ x: 0, y: this.systemBarY() })
+      MobileIconButton({ icon: 'close', label: tr('收起键盘'), iconExtent: 36, iconSize: 18, color: '#FFFFFF', buttonFill: '#00000000', action: () => this.closeKeyboard() })
+    }.width('100%').height(systemBarHeight).padding({ left: 4, right: 4 }).backgroundColor('#D91C1C1E')
   }
   @Builder
   MouseGlyph(button: number, active: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
-      Row().width(26).height(36).borderRadius(13).border({ width: 2, color: '#1C1C1E' }).backgroundColor('#F7FFFFFF')
+      Row().width(20).height(27).borderRadius(10).border({ width: 1.5, color: '#FFFFFF' })
       if (button === 1) {
-        Row().width(5).height(10).borderRadius(2.5).backgroundColor(active ? '#FFFFFF' : MobileTheme.blue)
-          .border({ width: 1, color: '#1C1C1E' }).position({ x: 10.5, y: 6 })
+        Row().width(4).height(8).borderRadius(2).backgroundColor(active ? '#FFFFFF' : '#CCFFFFFF').position({ x: 8, y: 4 })
       } else {
-        Row().width(10).height(13).backgroundColor(active ? '#FFFFFF' : MobileTheme.blue)
-          .borderRadius(button === 0 ? { topLeft: 9 } : { topRight: 9 }).position({ x: button === 0 ? 3 : 13, y: 3 })
-        Row().width(2).height(14).backgroundColor('#1C1C1E').position({ x: 12, y: 2 })
+        Row().width(8).height(10).backgroundColor(active ? '#FFFFFF' : '#CCFFFFFF')
+          .borderRadius(button === 0 ? { topLeft: 7 } : { topRight: 7 }).position({ x: button === 0 ? 2 : 10, y: 2 })
       }
-      Row().width(22).height(2).backgroundColor('#1C1C1E').position({ x: 2, y: 16 })
-    }.width(26).height(36).hitTestBehavior(HitTestMode.None)
+      Row().width(17).height(1.5).backgroundColor('#FFFFFF').position({ x: 1.5, y: 12 })
+    }.width(20).height(27).hitTestBehavior(HitTestMode.None)
   }
   @Builder
   MouseButton(button: number, x: number, y: number, held: boolean) {
     Stack() { this.MouseGlyph(button, held) }
       .width(mouseButtonSize).height(mouseButtonSize).borderRadius(mouseButtonSize / 2)
-      .backgroundColor(held ? '#E62E7ADB' : '#99A4A7AD').position({ x: x, y: y })
+      .backgroundColor(held ? panelHeld : panelIdle).position({ x: x, y: y })
       .accessibilityText(button === 0 ? tr("鼠标左键，按住后在画面上滑动可拖拽") : button === 1 ? tr("鼠标中键") : tr("鼠标右键"))
       .accessibilityLevel('yes').onTouch((event: TouchEvent) => this.buttonTouch(event, button))
   }
-  private mouseButtonY(): number { return Math.max(0, this.viewHeight - mouseButtonSize - 14); }
-  private wheelY0(): number { return clamp(this.viewHeight * 0.55 - wheelHeight / 2, 8, Math.max(8, this.viewHeight - wheelHeight - mouseButtonSize - 28)); }
+  private mouseButtonY(): number { return Math.max(0, this.viewHeight - mouseButtonSize - 10); }
+  private wheelY0(): number { return clamp(this.viewHeight * 0.58 - wheelHeight / 2, 8, Math.max(8, this.viewHeight - wheelHeight - mouseButtonSize - 22)); }
   @Builder
   MouseButtons() {
-    this.MouseButton(0, 14, this.mouseButtonY(), this.leftHeld)
-    this.MouseButton(2, 26 + mouseButtonSize, this.mouseButtonY(), this.rightHeld)
-    this.MouseButton(1, this.viewWidth - wheelWidth - mouseButtonSize - 20, this.wheelY0() + (wheelHeight - mouseButtonSize) / 2, this.middleHeld)
-    Stack({ alignContent: Alignment.Top }) {
-      Column() {
-        Stack() { Text('▲').fontSize(14).fontColor(MobileTheme.blue) }.width(wheelWidth).height(44)
-          .accessibilityText(tr("向上滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 1))
-        Stack() {
-          Row().width(16).height(16).borderRadius(8).backgroundColor(MobileTheme.blue).translate({ y: this.wheelOffset })
-        }.width(wheelWidth).layoutWeight(1)
-          .accessibilityText(tr("滚轮，按住上下拖动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 0))
-        Stack() { Text('▼').fontSize(14).fontColor(MobileTheme.blue) }.width(wheelWidth).height(44)
-          .accessibilityText(tr("向下滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, -1))
-      }.width(wheelWidth).height(wheelHeight).borderRadius(14).border({ width: 2, color: '#1C1C1E' })
-        .backgroundColor(this.wheelHeld ? '#F2FFFFFF' : '#D9FFFFFF')
-    }.width(wheelWidth + 12).height(wheelHeight + 12).padding(6).borderRadius(18).backgroundColor('#99A4A7AD')
-      .position({ x: this.viewWidth - wheelWidth - 18, y: this.wheelY0() - 6 })
+    this.MouseButton(0, 10, this.mouseButtonY(), this.leftHeld)
+    this.MouseButton(2, 18 + mouseButtonSize, this.mouseButtonY(), this.rightHeld)
+    this.MouseButton(1, this.viewWidth - wheelWidth - mouseButtonSize - 16, this.wheelY0() + (wheelHeight - mouseButtonSize) / 2, this.middleHeld)
+    Column() {
+      Stack() { Text('▲').fontSize(11).fontColor('#FFFFFF') }.width(wheelWidth).height(32)
+        .accessibilityText(tr("向上滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 1))
+      Stack() {
+        Row().width(12).height(12).borderRadius(6).backgroundColor('#FFFFFF').translate({ y: this.wheelOffset })
+      }.width(wheelWidth).layoutWeight(1)
+        .accessibilityText(tr("滚轮，按住上下拖动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 0))
+      Stack() { Text('▼').fontSize(11).fontColor('#FFFFFF') }.width(wheelWidth).height(32)
+        .accessibilityText(tr("向下滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, -1))
+    }.width(wheelWidth).height(wheelHeight).borderRadius(wheelWidth / 2)
+      .backgroundColor(this.wheelHeld ? panelHeld : panelIdle)
+      .position({ x: this.viewWidth - wheelWidth - 10, y: this.wheelY0() })
   }
   @Builder
   ToolbarItem(icon: string, label: string, active: boolean, action: () => void) {
-    Column({ space: 4 }) {
-      MobileIcon({ name: icon, iconExtent: 26, color: active ? '#6FA8FF' : '#FFFFFF' })
-      Text(label).fontSize(12).maxLines(1).minFontSize(9).maxFontSize(12).fontColor(active ? '#6FA8FF' : '#FFFFFF')
+    Column({ space: 2 }) {
+      MobileIcon({ name: icon, iconExtent: 19, color: active ? '#6FA8FF' : '#FFFFFF' })
+      Text(label).fontSize(10).maxLines(1).minFontSize(8).maxFontSize(10).fontColor(active ? '#6FA8FF' : '#FFFFFF')
     }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
       .accessibilityText(label).accessibilityLevel('yes').onClick(action)
   }
@@ -662,7 +669,7 @@ export struct MobileRemoteView {
       this.ToolbarItem('desktop', tr("显示桌面"), false, () => this.showDesktop())
       this.ToolbarItem('keyboard', tr("键盘"), this.keyboard, () => { this.menu = ''; this.toggleKeyboard(); })
       this.ToolbarItem('actions', tr("操作"), this.menu !== '', () => { this.menu = this.menu ? '' : 'controls'; })
-    }.width('100%').height(toolbarHeight).backgroundColor('#26272B')
+    }.width('100%').height(toolbarHeight).backgroundColor('#D91C1C1E')
   }
   @Builder
   PrivacyWarning() {
@@ -713,22 +720,25 @@ export struct MobileRemoteView {
       }
       if (this.state.ready && this.state.privacyWarning) { this.PrivacyWarning() }
       if (this.menu) { Column() {}.width('100%').height('100%').onClick(() => this.menu = '') }
-      if (this.keyboard) { if (this.systemKeyboard) { this.SystemKeyboardBar() } else { this.Keyboard() } }
+      if (this.keyboard && !this.systemKeyboard) { this.Keyboard() }
       if (this.showMouseBar() && !this.keyboard) { this.MouseButtons() }
       if (this.menu) { this.Menu() }
       if (this.shortcutManager) {
         RemoteShortcutManager({ store: this.shortcutStore, platform: RemoteShortcuts.platform(this.state.platform),
           changed: () => this.refreshShortcuts(), close: () => { this.shortcutManager = false; this.refreshShortcuts(); } })
       }
-    }.width('100%').layoutWeight(1).backgroundColor(Color.Black).clip(true)
+    }.width('100%').height(this.videoAreaHeight()).backgroundColor(Color.Black).clip(true)
       .onAreaChange((_old: Area, next: Area) => {
         this.viewGlobal = { x: Number(next.globalPosition.x), y: Number(next.globalPosition.y) };
         this.release(); this.viewWidth = Number(next.width); this.viewHeight = Number(next.height); this.fit();
         this.keyboardX = clamp(this.keyboardX, 8, this.viewWidth - this.keyboardWidth() - 8);
-        this.systemBounds();
       })
-      // 系统键盘弹出时工具栏让给输入法
-      if (!(this.keyboard && this.systemKeyboard)) { this.Toolbar() }
+      // 系统键盘弹出时，这条栏贴在输入法上方代替工具栏
+      if (this.keyboard && this.systemKeyboard) { this.SystemKeyboardBar() } else { this.Toolbar() }
+      if (this.imeOverlap() > 0) { Row().width('100%').height(this.imeOverlap()) }
     }.width('100%').height('100%').backgroundColor(Color.Black)
+      .onAreaChange((_old: Area, next: Area) => {
+        this.rootHeight = Number(next.height); this.rootGlobalY = Number(next.globalPosition.y); this.fit();
+      })
   }
 }
