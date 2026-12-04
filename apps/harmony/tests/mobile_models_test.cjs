@@ -22,11 +22,11 @@ const { RemoteViewport, MouseInput, TouchInput, GripDrag, VideoSettings, Network
   const fast = new VideoSettings(1, 1920); fast.restore(1, 144); fast.support(true, true); assert.equal(fast.selection.frameRate, 144);
   const broken = new VideoSettings(1, 1920); broken.restore(7, 45); assert.deepEqual({ ...broken.selection }, { quality: 1, frameRate: 30, preference: 1 });
 }
-{ // A grip moves its group only after the hold arms. Sliding away first gives the hold up.
+{ // A grip moves its group only after the hold arms. Drift during the hold is ignored and the drag starts from the armed position.
   const grip = new GripDrag();
-  grip.begin(100, 100, 5, -20); assert.equal(grip.move(104, 100), undefined); assert(grip.arm()); assert(!grip.arm());
-  assert.deepEqual({ ...grip.move(130, 90) }, { x: 35, y: -30 }); assert(grip.end()); assert.equal(grip.move(140, 90), undefined);
-  grip.begin(100, 100, 0, 0); grip.move(120, 100); assert(!grip.arm()); assert(!grip.end());
+  grip.begin(100, 100, 5, -20); assert.equal(grip.move(125, 100), undefined); assert(grip.arm()); assert(!grip.arm());
+  assert.deepEqual({ ...grip.move(125, 100) }, { x: 5, y: -20 }); assert.deepEqual({ ...grip.move(155, 90) }, { x: 35, y: -30 });
+  assert(grip.end()); assert.equal(grip.move(160, 90), undefined);
   grip.begin(100, 100, 0, 0); assert(!grip.end()); assert(!grip.arm());
 }
 const viewport = new RemoteViewport(); viewport.fit(320, 200, 1920, 1080);

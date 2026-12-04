@@ -16,15 +16,18 @@ interface KeyRow { keys: string[]; }
 interface WarningObstacle { x: number; y: number; width: number; height: number; }
 // 鼠标键做成几个独立的圆形浮钮，位置固定，不跟着指针走
 const mouseButtonSize: number = 46;
-const wheelWidth: number = 34;
+const wheelWidth: number = 30;
 const wheelHeight: number = 116;
 const toolbarHeight: number = 46;
-// 每组鼠标按键上方有一个把手，按住 1 秒后可以把这组按键拖到别处
-const gripWidth: number = 44;
-const gripHeight: number = 22;
 // 浮层统一用半透明，尽量少挡画面
-const panelIdle: string = '#5CC3C7CE';
-const panelHeld: string = '#CC2E7ADB';
+const panelIdle: string = '#8C1C1C1E';
+// 鼠标键和滚轮的图标：白色主体加一圈蓝灰细边，按下的那个键和滑块上的防滑纹用应用图标上的深蓝
+const glyphBody: string = '#FFFFFF';
+const glyphLine: string = '#8DA6C8';
+const glyphKey: string = '#B3255397';
+// 滚轮滑块的高度
+const wheelThumb: number = 30;
+const panelHeld: string = '#E6255397';
 const systemBarHeight: number = 48;
 @Component
 export struct MobileRemoteView {
@@ -81,7 +84,7 @@ export struct MobileRemoteView {
   // Long press armed, and touch drag in progress. Both change the pointer icon.
   @State private armed: boolean = false;
   @State private dragging: boolean = false;
-  // How far each control group was dragged from its default place: the left and right buttons, and the wheel with the middle button.
+  // How far each control group was dragged from its default place: the left and right buttons, and the wheel.
   @State private pairShiftX: number = 0;
   @State private pairShiftY: number = 0;
   @State private wheelShiftX: number = 0;
@@ -90,9 +93,12 @@ export struct MobileRemoteView {
   @State private movingGroup: number = -1;
   private grip: GripDrag = new GripDrag();
   private gripTimer: number = -1;
+  // Buttons that are touched but whose press has not been sent to the host yet.
+  private pendingButtons: Set<number> = new Set();
+  // Fingers currently on the remote picture.
+  private viewTouchIds: Set<number> = new Set();
   @State private rightHeld: boolean = false;
   @State private wheelHeld: boolean = false;
-  @State private middleHeld: boolean = false;
   @State private wheelOffset: number = 0;
   private wheelTimer: number = -1;
   private surface: XComponentController = new XComponentController();
@@ -191,7 +197,7 @@ export struct MobileRemoteView {
   }
   private manageShortcuts(): void { this.controller?.release(); this.menu = ''; this.shortcutManager = true; }
   aboutToDisappear(): void {
-    this.stopWheel(); if (this.gripTimer >= 0) clearTimeout(this.gripTimer);
+    this.stopWheel(); this.endGrip();
     this.system.close();
     try { this.imeWindow?.off('keyboardHeightChange', this.imeListener); } catch { /* Window already gone. */ }
     this.release(); if (this.controller) this.controller.releaseInput = () => {}; this.controller?.surface('0');
@@ -229,6 +235,7 @@ export struct MobileRemoteView {
     if (this.nativeInput.reset()) this.controller?.touchFrame([]);
     if (this.gameActive) this.gameReset++;
     this.touches.cancel(); this.barTouches.clear(); this.leftHeld = this.rightHeld = this.wheelHeld = false; this.modifiers = []; this.armed = this.dragging = false;
+    this.pendingButtons.clear(); this.viewTouchIds.clear(); this.endGrip();
     if (this.longTimer >= 0) clearTimeout(this.longTimer); this.longTimer = -1;
   }
   private fit(): void { this.viewport.fit(this.viewWidth, this.viewHeight, this.state.width, this.state.height); this.applyViewport(); }
@@ -264,6 +271,10 @@ export struct MobileRemoteView {
       return;
     }
     const kind = event.type === TouchType.Down ? 'down' : event.type === TouchType.Move ? 'move' : event.type === TouchType.Up ? 'up' : 'cancel';
+    if (kind === 'cancel') this.viewTouchIds.clear();
+    else if (kind !== 'move') event.changedTouches.forEach((t: TouchObject) => { if (kind === 'down') this.viewTouchIds.add(t.id); else this.viewTouchIds.delete(t.id); });
+    // A finger on the picture turns a waiting button into a held one, before the pointer moves.
+    if (kind === 'down') this.commitButtons();
     if (kind === 'down') {
       this.touches.begin(); if (this.longTimer >= 0) clearTimeout(this.longTimer);
       if (event.touches.length === 1) this.longTimer = setTimeout(() => this.touches.hold(), 500);
@@ -284,32 +295,72 @@ export struct MobileRemoteView {
     if (button >= 0 && (event.action === MouseAction.Press || event.action === MouseAction.Release))
       this.mouse.physicalButton(button, event.action === MouseAction.Press);
   }
-  // 鼠标键：0 左键、1 中键、2 右键。按住某个键时，另一根手指在画面上滑动就是拖拽
+  // 鼠标键：0 左键、2 右键。按住某个键时，另一根手指在画面上滑动就是拖拽。
+  // 单独按下时先不把按下发给主机：很快松开是点击，另一根手指落到画面上才算按住，
+  // 单独按住满 1 秒则震动并进入挪位置，这组按键跟着手指走，松手后不点击。
   private buttonTouch(event: TouchEvent, button: number): void {
     const previous = this.barTouches.get(button);
     const p = previous ? event.changedTouches.find((t: TouchObject) => t.id === previous.id) : event.changedTouches[0];
     if (event.type === TouchType.Down && !previous && p) {
-      this.barTouches.set(button, p); this.physicalCursor = false; this.pressButton(button, true);
+      this.barTouches.set(button, p); this.physicalCursor = false; this.haptic(false);
+      if (this.viewTouchIds.size > 0 || this.barTouches.size > 1) { this.commitButtons(); this.pressButton(button, true); }
+      else { this.pendingButtons.add(button); this.startGrip(p, 0); }
+    } else if (previous && p && event.type === TouchType.Move) {
+      if (this.pendingButtons.has(button)) this.moveGrip(p);
     } else if (previous && (event.type === TouchType.Cancel || (event.type === TouchType.Up && p))) {
-      this.barTouches.delete(button); this.pressButton(button, false);
+      this.barTouches.delete(button);
+      if (!this.pendingButtons.delete(button)) this.pressButton(button, false);
+      else if (!this.endGrip() && event.type === TouchType.Up) this.clickButton(button);
     }
-    this.leftHeld = this.mouse.left; this.rightHeld = this.mouse.right; this.middleHeld = this.barTouches.has(1);
+    this.syncButtons();
+  }
+  private syncButtons(): void {
+    this.leftHeld = this.barTouches.has(0) || this.mouse.left; this.rightHeld = this.barTouches.has(2) || this.mouse.right;
+  }
+  // Sends the presses that were held back. Called when the hold turns out to be a held button.
+  private commitButtons(): void {
+    if (this.pendingButtons.size === 0) return;
+    this.endGrip();
+    this.pendingButtons.forEach((button: number) => this.pressButton(button, true)); this.pendingButtons.clear(); this.syncButtons();
+  }
+  private clickButton(button: number): void { this.mouse.click(button === 2); }
+  // The hold that can move a control group: 0 the left and right buttons, 1 the wheel.
+  private startGrip(p: TouchObject, group: number): void {
+    this.grip.begin(p.windowX, p.windowY, group === 0 ? this.pairShiftX : this.wheelShiftX, group === 0 ? this.pairShiftY : this.wheelShiftY);
+    if (this.gripTimer >= 0) clearTimeout(this.gripTimer);
+    this.gripTimer = setTimeout(() => { this.gripTimer = -1; if (this.grip.arm()) { this.movingGroup = group; this.haptic(true); } }, GripDrag.HOLD_MS);
+  }
+  private moveGrip(p: TouchObject): void {
+    const shift = this.grip.move(p.windowX, p.windowY);
+    if (!shift) return;
+    if (this.movingGroup === 0) { this.pairShiftX = shift.x; this.pairShiftY = shift.y; } else { this.wheelShiftX = shift.x; this.wheelShiftY = shift.y; }
+  }
+  // True when the hold had armed, so the group was being moved and its place is now saved.
+  private endGrip(): boolean {
+    if (this.gripTimer >= 0) { clearTimeout(this.gripTimer); this.gripTimer = -1; }
+    this.movingGroup = -1;
+    if (!this.grip.end()) return false;
+    this.saveControlPlaces(); return true;
   }
   private pressButton(button: number, down: boolean): void {
-    if (button === 1) this.mouse.physicalButton(2, down); else this.mouse.button(button === 0, down);
+    this.mouse.button(button === 0, down);
   }
-  // 滚轮条：点上下箭头滚一格，按住连续滚；拖中间的圆点，越往外滚得越快
+  // 滚轮条：点滑块上方或下方滚一格，按住连续滚；拖滑块，离中间越远滚得越快。
+  // 按住滑块不动满 1 秒则震动并进入挪位置，滚轮条跟着手指走。
   private wheelTouch(event: TouchEvent, part: number): void {
     const p = event.changedTouches[0];
     if (event.type === TouchType.Down && p) {
-      this.stopWheel(); this.physicalCursor = false; this.wheelY = p.screenY; this.wheelHeld = true;
-      if (part !== 0) { this.mouse.scroll(part); this.wheelTimer = setTimeout(() => this.repeatWheel(part, 70), 380); }
-      else this.wheelTimer = setTimeout(() => this.repeatWheel(0, 0), 60);
+      this.commitButtons(); this.stopWheel(); this.physicalCursor = false; this.wheelY = p.screenY; this.wheelHeld = true;
+      if (part !== 0) { this.haptic(false); this.mouse.scroll(part); this.wheelTimer = setTimeout(() => this.repeatWheel(part, 70), 380); }
+      else { this.wheelTimer = setTimeout(() => this.repeatWheel(0, 0), 60); this.startGrip(p, 1); }
     } else if (event.type === TouchType.Move && p && part === 0) {
-      const limit = wheelHeight / 2 - 24;
+      if (this.movingGroup === 1) { this.wheelOffset = 0; this.moveGrip(p); return; }
+      const limit = (wheelHeight - wheelThumb) / 2 - 2;
       this.wheelOffset = clamp(p.screenY - this.wheelY, -limit, limit);
+      // Once the thumb is dragged it is a scroll, not a hold.
+      if (Math.abs(this.wheelOffset) > 6) this.endGrip();
     } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-      this.stopWheel();
+      this.stopWheel(); this.endGrip();
     }
   }
   private repeatWheel(part: number, interval: number): void {
@@ -318,7 +369,7 @@ export struct MobileRemoteView {
       this.wheelTimer = setTimeout(() => this.repeatWheel(part, interval), interval);
       return;
     }
-    const distance = Math.abs(this.wheelOffset);
+    const distance = this.movingGroup === 1 ? 0 : Math.abs(this.wheelOffset);
     if (distance > 10) this.mouse.scroll(this.wheelOffset < 0 ? 1 : -1);
     this.wheelTimer = setTimeout(() => this.repeatWheel(0, 0), distance > 10 ? Math.max(25, 160 - distance * 2.5) : 60);
   }
@@ -648,60 +699,39 @@ export struct MobileRemoteView {
       MobileIconButton({ icon: 'close', label: tr('收起键盘'), iconExtent: 36, iconSize: 18, color: '#FFFFFF', buttonFill: '#00000000', action: () => this.closeKeyboard() })
     }.width('100%').height(systemBarHeight).padding({ left: 4, right: 4 }).backgroundColor('#D91C1C1E')
   }
+  // 鼠标图标：白色鼠标外形加细边，这个按键对应的键用深蓝标出，键的外角和鼠标外形同心。
+  // 外形用一个图形同时填色和描边：分开用背景色加边框时，圆角处背景会从边框外面露出来，看着有毛刺。
   @Builder
-  MouseGlyph(button: number, active: boolean) {
+  MouseGlyph(button: number) {
     Stack({ alignContent: Alignment.TopStart }) {
-      Row().width(20).height(27).borderRadius(10).border({ width: 1.5, color: '#FFFFFF' })
-      if (button === 1) {
-        Row().width(4).height(8).borderRadius(2).backgroundColor(active ? '#FFFFFF' : '#CCFFFFFF').position({ x: 8, y: 4 })
-      } else {
-        Row().width(8).height(10).backgroundColor(active ? '#FFFFFF' : '#CCFFFFFF')
-          .borderRadius(button === 0 ? { topLeft: 7 } : { topRight: 7 }).position({ x: button === 0 ? 2 : 10, y: 2 })
-      }
-      Row().width(17).height(1.5).backgroundColor('#FFFFFF').position({ x: 1.5, y: 12 })
-    }.width(20).height(27).hitTestBehavior(HitTestMode.None)
+      Rect({ width: 19, height: 27 }).radius(9.5).fill(glyphBody).stroke(glyphLine).strokeWidth(1).antiAlias(true).position({ x: 0.5, y: 0.5 })
+      Row().width(7).height(10).backgroundColor(glyphKey)
+        .borderRadius(button === 0 ? { topLeft: 5.5, topRight: 1.5, bottomLeft: 1.5, bottomRight: 1.5 } : { topLeft: 1.5, topRight: 5.5, bottomLeft: 1.5, bottomRight: 1.5 })
+        .position({ x: button === 0 ? 2.5 : 10.5, y: 2.5 })
+    }.width(20).height(28).hitTestBehavior(HitTestMode.None)
   }
   // Position and pressed state are read here from state, so the button follows the view when the keyboard opens and closes.
   @Builder
   MouseButton(button: number) {
-    Stack() { this.MouseGlyph(button, this.buttonHeld(button)) }
+    Stack() { this.MouseGlyph(button) }
       .width(mouseButtonSize).height(mouseButtonSize).borderRadius(mouseButtonSize / 2)
-      .backgroundColor(this.buttonHeld(button) ? panelHeld : panelIdle).position({ x: this.buttonX(button), y: this.buttonY(button) })
-      .accessibilityText(button === 0 ? tr("鼠标左键，按住后在画面上滑动可拖拽") : button === 1 ? tr("鼠标中键") : tr("鼠标右键"))
+      .backgroundColor(this.buttonHeld(button) || this.movingGroup === 0 ? panelHeld : panelIdle)
+      .position({ x: this.buttonX(button), y: this.mouseButtonY() })
+      .accessibilityText(button === 0 ? tr("鼠标左键，按住后在画面上滑动可拖拽") : tr("鼠标右键"))
       .accessibilityLevel('yes').onTouch((event: TouchEvent) => this.buttonTouch(event, button))
   }
-  private buttonHeld(button: number): boolean { return button === 0 ? this.leftHeld : button === 1 ? this.middleHeld : this.rightHeld; }
-  private buttonX(button: number): number {
-    return button === 1 ? this.wheelLeft() - mouseButtonSize - 6 : this.pairLeft() + (button === 0 ? 0 : mouseButtonSize + 8);
-  }
-  private buttonY(button: number): number { return button === 1 ? this.wheelTop() + (wheelHeight - mouseButtonSize) / 2 : this.mouseButtonY(); }
-  // Each group sits at its default place plus the dragged offset, kept inside the view with room for its grip above.
+  private buttonHeld(button: number): boolean { return button === 0 ? this.leftHeld : this.rightHeld; }
+  private buttonX(button: number): number { return this.pairLeft() + (button === 0 ? 0 : mouseButtonSize + 8); }
+  // Each group sits at its default place plus the dragged offset, kept inside the view.
   private pairLeft(): number { return clamp(10 + this.pairShiftX, 0, Math.max(0, this.viewWidth - 2 * mouseButtonSize - 8)); }
   private mouseButtonY(): number {
-    return clamp(this.viewHeight - mouseButtonSize - 10 + this.pairShiftY, gripHeight, Math.max(gripHeight, this.viewHeight - mouseButtonSize));
+    return clamp(this.viewHeight - mouseButtonSize - 10 + this.pairShiftY, 0, Math.max(0, this.viewHeight - mouseButtonSize));
   }
   private wheelY0(): number { return clamp(this.viewHeight * 0.58 - wheelHeight / 2, 8, Math.max(8, this.viewHeight - wheelHeight - mouseButtonSize - 22)); }
   private wheelLeft(): number {
-    return clamp(this.viewWidth - wheelWidth - 10 + this.wheelShiftX, mouseButtonSize + 6, Math.max(mouseButtonSize + 6, this.viewWidth - wheelWidth));
+    return clamp(this.viewWidth - wheelWidth - 10 + this.wheelShiftX, 0, Math.max(0, this.viewWidth - wheelWidth));
   }
-  private wheelTop(): number { return clamp(this.wheelY0() + this.wheelShiftY, gripHeight, Math.max(gripHeight, this.viewHeight - wheelHeight)); }
-  private gripTouch(event: TouchEvent, group: number): void {
-    const t = event.changedTouches[0];
-    if (!t) return;
-    if (event.type === TouchType.Down) {
-      this.grip.begin(t.windowX, t.windowY, group === 0 ? this.pairShiftX : this.wheelShiftX, group === 0 ? this.pairShiftY : this.wheelShiftY);
-      if (this.gripTimer >= 0) clearTimeout(this.gripTimer);
-      this.gripTimer = setTimeout(() => { this.gripTimer = -1; if (this.grip.arm()) { this.movingGroup = group; this.haptic(true); } }, GripDrag.HOLD_MS);
-    } else if (event.type === TouchType.Move) {
-      const shift = this.grip.move(t.windowX, t.windowY);
-      if (!shift) return;
-      if (group === 0) { this.pairShiftX = shift.x; this.pairShiftY = shift.y; } else { this.wheelShiftX = shift.x; this.wheelShiftY = shift.y; }
-    } else {
-      if (this.gripTimer >= 0) { clearTimeout(this.gripTimer); this.gripTimer = -1; }
-      this.movingGroup = -1;
-      if (this.grip.end()) this.saveControlPlaces();
-    }
-  }
+  private wheelTop(): number { return clamp(this.wheelY0() + this.wheelShiftY, 0, Math.max(0, this.viewHeight - wheelHeight)); }
   // Stores where the groups ended up, as offsets from their default places, so a drag past the edge does not pile up.
   private saveControlPlaces(): void {
     this.pairShiftX = this.pairLeft() - 10; this.pairShiftY = this.mouseButtonY() - (this.viewHeight - mouseButtonSize - 10);
@@ -711,33 +741,33 @@ export struct MobileRemoteView {
     store?.put('mouseWheelShiftX', this.wheelShiftX); store?.put('mouseWheelShiftY', this.wheelShiftY);
   }
   @Builder
-  Grip(group: number) {
-    Stack() {
-      Row().width(26).height(8).borderRadius(4).backgroundColor(this.movingGroup === group ? panelHeld : panelIdle)
-    }.width(gripWidth).height(gripHeight)
-      .position({ x: group === 0 ? this.pairLeft() + mouseButtonSize + 4 - gripWidth / 2 : this.wheelLeft() + (wheelWidth - gripWidth) / 2,
-        y: (group === 0 ? this.mouseButtonY() : this.wheelTop()) - gripHeight })
-      .accessibilityText(tr("按住 1 秒后拖动，可移动这组鼠标按键")).accessibilityLevel('yes')
-      .onTouch((event: TouchEvent) => this.gripTouch(event, group))
-  }
-  @Builder
   MouseButtons() {
     this.MouseButton(0)
     this.MouseButton(2)
-    this.MouseButton(1)
-    this.Grip(0)
-    this.Grip(1)
     Column() {
-      Stack() { Text('▲').fontSize(11).fontColor('#FFFFFF') }.width(wheelWidth).height(32)
-        .accessibilityText(tr("向上滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 1))
-      Stack() {
-        Row().width(12).height(12).borderRadius(6).backgroundColor('#FFFFFF').translate({ y: this.wheelOffset })
+      // 上下两端是点按键，方向和拖滑块相反：拖滑块像拨滚轮，点按键像按方向键
+      Stack({ alignContent: Alignment.Top }) {
+        Polyline({ width: 11, height: 6 }).points([[1, 5], [5.5, 1], [10, 5]]).stroke('#FFFFFF').strokeWidth(1.7).fillOpacity(0)
+          .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round).margin({ top: 12 })
       }.width(wheelWidth).layoutWeight(1)
+        .accessibilityText(tr("向上滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, -1))
+      Stack() {
+        Stack() {
+          Rect({ width: wheelWidth - 1, height: wheelThumb - 1 }).radius(9.5).fill(glyphBody).stroke(glyphLine).strokeWidth(1).antiAlias(true)
+          Column({ space: 3.5 }) {
+            Row().width(8).height(1.4).borderRadius(0.7).backgroundColor(glyphKey)
+            Row().width(8).height(1.4).borderRadius(0.7).backgroundColor(glyphKey)
+          }
+        }.width(wheelWidth).height(wheelThumb).translate({ y: this.wheelOffset })
+      }.width(wheelWidth).height(wheelThumb)
         .accessibilityText(tr("滚轮，按住上下拖动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 0))
-      Stack() { Text('▼').fontSize(11).fontColor('#FFFFFF') }.width(wheelWidth).height(32)
-        .accessibilityText(tr("向下滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, -1))
+      Stack({ alignContent: Alignment.Bottom }) {
+        Polyline({ width: 11, height: 6 }).points([[1, 1], [5.5, 5], [10, 1]]).stroke('#FFFFFF').strokeWidth(1.7).fillOpacity(0)
+          .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round).margin({ bottom: 12 })
+      }.width(wheelWidth).layoutWeight(1)
+        .accessibilityText(tr("向下滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 1))
     }.width(wheelWidth).height(wheelHeight).borderRadius(wheelWidth / 2)
-      .backgroundColor(this.wheelHeld ? panelHeld : panelIdle)
+      .backgroundColor(this.movingGroup === 1 ? panelHeld : panelIdle)
       .position({ x: this.wheelLeft(), y: this.wheelTop() })
   }
   @Builder

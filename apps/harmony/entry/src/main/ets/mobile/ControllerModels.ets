@@ -338,10 +338,9 @@ export class NativeTouchInput {
 }
 
 export interface TouchPoint { x: number; y: number; }
-// A grip that moves a group of on-screen controls. It arms after a still hold, then the group follows the finger.
+// A grip that moves a group of on-screen controls. It arms after a hold, then the group follows the finger.
 export class GripDrag {
   static readonly HOLD_MS: number = 1000;
-  private static readonly SLOP: number = 10;
   armed: boolean = false;
   private active: boolean = false;
   private startX: number = 0;
@@ -354,12 +353,12 @@ export class GripDrag {
   }
   // Called when the hold time is up. True when the grip armed.
   arm(): boolean { if (!this.active || this.armed) return false; this.armed = true; return true; }
-  // The group's new offset while armed. Sliding away before the grip arms gives the hold up.
+  // The group's new offset while armed. A finger that drifts during the hold does not cancel it:
+  // the drag is measured from where the finger is when the grip arms, so the group does not jump.
   move(x: number, y: number): TouchPoint | undefined {
     if (!this.active) return undefined;
-    if (this.armed) return { x: this.baseX + x - this.startX, y: this.baseY + y - this.startY };
-    if (Math.hypot(x - this.startX, y - this.startY) > GripDrag.SLOP) this.active = false;
-    return undefined;
+    if (!this.armed) { this.startX = x; this.startY = y; return undefined; }
+    return { x: this.baseX + x - this.startX, y: this.baseY + y - this.startY };
   }
   // True when the group was moved and its place should be saved.
   end(): boolean { const moved = this.active && this.armed; this.active = this.armed = false; return moved; }
