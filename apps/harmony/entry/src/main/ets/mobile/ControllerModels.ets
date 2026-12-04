@@ -309,6 +309,8 @@ export class NativeTouchInput {
 export interface TouchPoint { x: number; y: number; }
 export class TouchInput {
   private static readonly PINCH_SLOP: number = 4;
+  // 手指点按时的自然抖动常超过 4vp，被误判为拖拽；按 Android 触摸阈值 8dp 左右放宽到 10vp
+  private static readonly TAP_SLOP: number = 10;
   relative: boolean = true;
   private active: boolean = false;
   private multi: boolean = false;
@@ -365,7 +367,7 @@ export class TouchInput {
       else if (!this.relative) { this.active = this.viewport.contains(p.x, p.y); if (this.active) this.mouse.move(this.viewport.x(p.x), this.viewport.y(p.y)); }
     } else if (kind === 'move' && this.active && points.length) {
       const p = points[0];
-      if (Math.hypot(p.x - this.startX, p.y - this.startY) > 4) this.moved = true;
+      if (Math.hypot(p.x - this.startX, p.y - this.startY) > TouchInput.TAP_SLOP) this.moved = true;
       if (this.moved && !this.relative && !this.long && this.revision === this.mouse.revision && !this.mouse.held()) this.mouse.gestureLeft(true);
       if (this.mouse.virtualPointer) {
         if (this.moved) {
