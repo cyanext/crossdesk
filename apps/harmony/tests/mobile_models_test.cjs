@@ -44,8 +44,15 @@ assert.deepEqual(packets.map(p => p.flag), [0,0,0]); assert.equal(packets.at(-1)
 const steps = []; touch.feedback = kind => steps.push(kind); packets.length = 0;
 input('down', [[100,100]]); touch.hold(); assert(touch.armed()); input('move', [[104,100]]); assert(touch.armed());
 input('move', [[130,100]]); assert(!touch.armed()); assert(mouse.gesture); input('move', [[160,100]]); input('up');
-assert.deepEqual(steps, ['hold', 'drag']); assert.deepEqual(packets.map(p => p.flag), [0,0,1,0,0,2]);
+assert.deepEqual(steps, ['hold', 'drag']); assert.deepEqual(packets.map(p => p.flag), [0,1,0,0,2]);
+// The button goes down where the long press was aimed, before the pointer follows the slide.
+assert.equal(packets[1].x, packets[0].x); assert(packets[2].x > packets[1].x);
 touch.feedback = () => {};
+touch.relative = true; packets.length = 0;
+input('down', [[100,100]]); touch.hold(); input('move', [[106,100]]); assert.equal(packets.length, 0);
+input('move', [[112,100]]); input('move', [[130,100]]); input('up');
+assert.deepEqual(packets.map(p => p.flag), [1,0,0,2]); assert(packets[2].x > packets[1].x);
+touch.relative = false;
 packets.length = 0;
 input('down', [[100,100]]); input('down', [[100,100],[200,100]]); input('move', [[80,100],[220,100]]);
 input('up', [[80,100]]); input('move', [[90,110]]); input('up');

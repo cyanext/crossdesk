@@ -385,6 +385,8 @@ export class TouchInput {
     } else if (kind === 'move' && this.active && points.length) {
       const p = points[0];
       if (Math.hypot(p.x - this.startX, p.y - this.startY) > TouchInput.TAP_SLOP) this.moved = true;
+      // An armed long press keeps the pointer still until the slide starts, so the button goes down where the press was aimed.
+      if (this.long && !this.moved) { this.lastX = p.x; this.lastY = p.y; return; }
       if (this.moved && this.long && this.revision === this.mouse.revision && !this.mouse.held() && !this.mouse.gesture) { this.mouse.gestureLeft(true); this.feedback('drag'); }
       if (this.mouse.virtualPointer) {
         if (this.moved) {
