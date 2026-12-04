@@ -15,6 +15,13 @@ function load(name) {
   return exports;
 }
 const { RemoteViewport, MouseInput, TouchInput, VideoSettings, NetworkStatistics, RecentPresence, asciiKey } = load('ControllerModels');
+{ // Remembered video choices: applied when valid, ignored when not, and capped at 60 fps without high frame rate support.
+  const remembered = new VideoSettings(2, 1920); remembered.restore(2, 120);
+  assert.deepEqual({ ...remembered.selection }, { quality: 2, frameRate: 120, preference: 2 });
+  remembered.support(true, false); assert.equal(remembered.selection.frameRate, 60); assert.equal(remembered.selection.quality, 2);
+  const fast = new VideoSettings(1, 1920); fast.restore(1, 144); fast.support(true, true); assert.equal(fast.selection.frameRate, 144);
+  const broken = new VideoSettings(1, 1920); broken.restore(7, 45); assert.deepEqual({ ...broken.selection }, { quality: 1, frameRate: 30, preference: 1 });
+}
 const viewport = new RemoteViewport(); viewport.fit(320, 200, 1920, 1080);
 assert.equal(viewport.baseHeight, 180); assert.equal(viewport.top(), 10);
 const before = viewport.x(100); viewport.zoom(2, 100, 100); assert.equal(viewport.x(100), before);

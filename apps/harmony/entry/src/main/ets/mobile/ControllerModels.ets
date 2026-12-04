@@ -176,7 +176,19 @@ export class VideoSettings {
   }
   valid(v: VideoValues): boolean { return Number.isInteger(v.quality) && v.quality >= 0 && v.quality <= 2 &&
     videoFrameRates.includes(v.frameRate) && Number.isInteger(v.preference) && v.preference >= 0 && v.preference <= 2; }
-  support(value: boolean, high: boolean = false): void { this.highFrameRate = value && high; this.supported = value; if (!value) { this.selection = this.applied; this.pending = this.failed = false; } }
+  // Starts the session from the values chosen last time. Stored values that are no longer valid are ignored.
+  restore(quality: number, frameRate: number): void {
+    const next: VideoValues = { quality: quality, frameRate: frameRate, preference: this.selection.preference };
+    if (this.valid(next)) { this.selection = next; this.applied = next; }
+  }
+  support(value: boolean, high: boolean = false): void {
+    this.highFrameRate = value && high; this.supported = value;
+    if (!value) { this.selection = this.applied; this.pending = this.failed = false; }
+    // A remembered 120 or 144 fps falls back to 60 on a host without high frame rates.
+    else if (!this.highFrameRate && !this.pending && this.selection.frameRate > 60) {
+      this.selection = { quality: this.selection.quality, frameRate: 60, preference: this.selection.preference }; this.applied = this.selection;
+    }
+  }
   begin(value: VideoValues): number {
     if (!this.supported || !this.valid(value) || (!this.highFrameRate && value.frameRate > 60)) return -1;
     this.requestId = (this.requestId + 1) >>> 0; this.selection = value; this.pending = true; this.failed = false; return this.requestId;

@@ -349,7 +349,8 @@ export class MobileController {
     this.previewEligible = this.state.previews; this.historySaved = false; this.previewSaved = this.previewPending = false; this.previewAttempts = 0;
     this.network = new NetworkStatistics(); let edge = 1920;
     try { const screen = display.getDefaultDisplaySync(); edge = Math.max(screen.width, screen.height); } catch {}
-    this.video = new VideoSettings(this.state.videoPreference, edge); this.syncVideo();
+    this.video = new VideoSettings(this.state.videoPreference, edge);
+    this.video.restore(this.store.number('videoQuality', this.video.selection.quality), this.store.number('videoFrameRate', 30)); this.syncVideo();
     this.resetResolutions();
     this.privacyScreen = new RemotePrivacyScreen(); this.syncPrivacy();
     this.store.put('lastRemote', this.state.remote); this.state.password = '';
@@ -424,6 +425,8 @@ export class MobileController {
     const id = this.video.begin(next); if (id < 0) return;
     this.send({ op: 'videoSettings', quality: next.quality, frameRate: next.frameRate, preference: next.preference, request: id });
     if (this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout);
+    // The next session starts from this choice.
+    this.store.put('videoQuality', next.quality); this.store.put('videoFrameRate', next.frameRate); this.setPreference(next.preference);
     this.settingsTimeout = setTimeout(() => { this.video.expire(id); this.syncVideo(); }, 5000); this.syncVideo();
   }
   updateResolution(mode: ResolutionMode, displayId: number, displayKey: string): void {
