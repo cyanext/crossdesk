@@ -4,7 +4,7 @@ import { RemoteShortcutPanel, RemoteShortcutManager } from './RemoteShortcutPane
 import { tr } from './Localization';
 import { ResolutionMode, resolutionLabel } from './RemoteDisplayResolutions';
 import { MobileController, MobileState } from './MobileController';
-import { RemoteViewport, MouseInput, TouchInput, NativeTouchInput, TouchPoint, clamp, NetworkStatistics, Traffic, asciiKey, videoFrameRates } from './ControllerModels';
+import { RemoteViewport, MouseInput, TouchInput, GripDrag, NativeTouchInput, TouchPoint, clamp, NetworkStatistics, Traffic, asciiKey, videoFrameRates } from './ControllerModels';
 import { MobileTheme, MobileSegment, MobileIcon, MobileIconButton } from './MobileWidgets';
 import { RemotePointer, remotePointerName, remotePointerHotspot } from './RemotePointer';
 import { MobileGamePad } from './MobileGamePad';
@@ -19,6 +19,9 @@ const mouseButtonSize: number = 46;
 const wheelWidth: number = 34;
 const wheelHeight: number = 116;
 const toolbarHeight: number = 46;
+// 每组鼠标按键上方有一个把手，按住 1 秒后可以把这组按键拖到别处
+const gripWidth: number = 44;
+const gripHeight: number = 22;
 // 浮层统一用半透明，尽量少挡画面
 const panelIdle: string = '#5CC3C7CE';
 const panelHeld: string = '#CC2E7ADB';
@@ -78,6 +81,15 @@ export struct MobileRemoteView {
   // Long press armed, and touch drag in progress. Both change the pointer icon.
   @State private armed: boolean = false;
   @State private dragging: boolean = false;
+  // How far each control group was dragged from its default place: the left and right buttons, and the wheel with the middle button.
+  @State private pairShiftX: number = 0;
+  @State private pairShiftY: number = 0;
+  @State private wheelShiftX: number = 0;
+  @State private wheelShiftY: number = 0;
+  // The group being moved: 0 the button pair, 1 the wheel group, -1 none.
+  @State private movingGroup: number = -1;
+  private grip: GripDrag = new GripDrag();
+  private gripTimer: number = -1;
   @State private rightHeld: boolean = false;
   @State private wheelHeld: boolean = false;
   @State private middleHeld: boolean = false;
@@ -103,7 +115,12 @@ export struct MobileRemoteView {
   private keyboardOriginX: number = 0;
   private keyboardOriginY: number = 0;
   aboutToAppear(): void {
-    if (this.controller) { this.controller.releaseInput = () => this.release(); this.shortcutStore = new RemoteShortcuts(this.controller.store); }
+    if (this.controller) {
+      this.controller.releaseInput = () => this.release(); this.shortcutStore = new RemoteShortcuts(this.controller.store);
+      const store = this.controller.store;
+      this.pairShiftX = store.number('mousePairShiftX', 0); this.pairShiftY = store.number('mousePairShiftY', 0);
+      this.wheelShiftX = store.number('mouseWheelShiftX', 0); this.wheelShiftY = store.number('mouseWheelShiftY', 0);
+    }
     this.refreshShortcuts(); this.stateChanged();
     this.touches.feedback = (kind: string) => { this.haptic(kind === 'drag'); this.syncGesture(); };
     this.imeWindow = this.controller?.platform.mainWindow();
@@ -174,7 +191,7 @@ export struct MobileRemoteView {
   }
   private manageShortcuts(): void { this.controller?.release(); this.menu = ''; this.shortcutManager = true; }
   aboutToDisappear(): void {
-    this.stopWheel();
+    this.stopWheel(); if (this.gripTimer >= 0) clearTimeout(this.gripTimer);
     this.system.close();
     try { this.imeWindow?.off('keyboardHeightChange', this.imeListener); } catch { /* Window already gone. */ }
     this.release(); if (this.controller) this.controller.releaseInput = () => {}; this.controller?.surface('0');
@@ -367,7 +384,7 @@ export struct MobileRemoteView {
     let y = this.state.hasFrame ? Math.min(videoBottom + gap, lowest) : lowest;
     const obstacles: WarningObstacle[] = [];
     if (this.keyboard && !this.systemKeyboard) obstacles.push(this.keyboardRect());
-    if (this.showMouseBar()) obstacles.push({ x: 0, y: this.mouseButtonY(), width: 2 * mouseButtonSize + 40, height: mouseButtonSize });
+    if (this.showMouseBar()) obstacles.push({ x: this.pairLeft() - 10, y: this.mouseButtonY(), width: 2 * mouseButtonSize + 40, height: mouseButtonSize });
     for (const control of obstacles.sort((a: WarningObstacle, b: WarningObstacle) => b.y - a.y)) {
       if (x < control.x + control.width && x + width > control.x &&
         y < control.y + control.height && y + this.warningHeight > control.y)
@@ -644,21 +661,72 @@ export struct MobileRemoteView {
       Row().width(17).height(1.5).backgroundColor('#FFFFFF').position({ x: 1.5, y: 12 })
     }.width(20).height(27).hitTestBehavior(HitTestMode.None)
   }
+  // Position and pressed state are read here from state, so the button follows the view when the keyboard opens and closes.
   @Builder
-  MouseButton(button: number, x: number, y: number, held: boolean) {
-    Stack() { this.MouseGlyph(button, held) }
+  MouseButton(button: number) {
+    Stack() { this.MouseGlyph(button, this.buttonHeld(button)) }
       .width(mouseButtonSize).height(mouseButtonSize).borderRadius(mouseButtonSize / 2)
-      .backgroundColor(held ? panelHeld : panelIdle).position({ x: x, y: y })
+      .backgroundColor(this.buttonHeld(button) ? panelHeld : panelIdle).position({ x: this.buttonX(button), y: this.buttonY(button) })
       .accessibilityText(button === 0 ? tr("鼠标左键，按住后在画面上滑动可拖拽") : button === 1 ? tr("鼠标中键") : tr("鼠标右键"))
       .accessibilityLevel('yes').onTouch((event: TouchEvent) => this.buttonTouch(event, button))
   }
-  private mouseButtonY(): number { return Math.max(0, this.viewHeight - mouseButtonSize - 10); }
+  private buttonHeld(button: number): boolean { return button === 0 ? this.leftHeld : button === 1 ? this.middleHeld : this.rightHeld; }
+  private buttonX(button: number): number {
+    return button === 1 ? this.wheelLeft() - mouseButtonSize - 6 : this.pairLeft() + (button === 0 ? 0 : mouseButtonSize + 8);
+  }
+  private buttonY(button: number): number { return button === 1 ? this.wheelTop() + (wheelHeight - mouseButtonSize) / 2 : this.mouseButtonY(); }
+  // Each group sits at its default place plus the dragged offset, kept inside the view with room for its grip above.
+  private pairLeft(): number { return clamp(10 + this.pairShiftX, 0, Math.max(0, this.viewWidth - 2 * mouseButtonSize - 8)); }
+  private mouseButtonY(): number {
+    return clamp(this.viewHeight - mouseButtonSize - 10 + this.pairShiftY, gripHeight, Math.max(gripHeight, this.viewHeight - mouseButtonSize));
+  }
   private wheelY0(): number { return clamp(this.viewHeight * 0.58 - wheelHeight / 2, 8, Math.max(8, this.viewHeight - wheelHeight - mouseButtonSize - 22)); }
+  private wheelLeft(): number {
+    return clamp(this.viewWidth - wheelWidth - 10 + this.wheelShiftX, mouseButtonSize + 6, Math.max(mouseButtonSize + 6, this.viewWidth - wheelWidth));
+  }
+  private wheelTop(): number { return clamp(this.wheelY0() + this.wheelShiftY, gripHeight, Math.max(gripHeight, this.viewHeight - wheelHeight)); }
+  private gripTouch(event: TouchEvent, group: number): void {
+    const t = event.changedTouches[0];
+    if (!t) return;
+    if (event.type === TouchType.Down) {
+      this.grip.begin(t.windowX, t.windowY, group === 0 ? this.pairShiftX : this.wheelShiftX, group === 0 ? this.pairShiftY : this.wheelShiftY);
+      if (this.gripTimer >= 0) clearTimeout(this.gripTimer);
+      this.gripTimer = setTimeout(() => { this.gripTimer = -1; if (this.grip.arm()) { this.movingGroup = group; this.haptic(true); } }, GripDrag.HOLD_MS);
+    } else if (event.type === TouchType.Move) {
+      const shift = this.grip.move(t.windowX, t.windowY);
+      if (!shift) return;
+      if (group === 0) { this.pairShiftX = shift.x; this.pairShiftY = shift.y; } else { this.wheelShiftX = shift.x; this.wheelShiftY = shift.y; }
+    } else {
+      if (this.gripTimer >= 0) { clearTimeout(this.gripTimer); this.gripTimer = -1; }
+      this.movingGroup = -1;
+      if (this.grip.end()) this.saveControlPlaces();
+    }
+  }
+  // Stores where the groups ended up, as offsets from their default places, so a drag past the edge does not pile up.
+  private saveControlPlaces(): void {
+    this.pairShiftX = this.pairLeft() - 10; this.pairShiftY = this.mouseButtonY() - (this.viewHeight - mouseButtonSize - 10);
+    this.wheelShiftX = this.wheelLeft() - (this.viewWidth - wheelWidth - 10); this.wheelShiftY = this.wheelTop() - this.wheelY0();
+    const store = this.controller?.store;
+    store?.put('mousePairShiftX', this.pairShiftX); store?.put('mousePairShiftY', this.pairShiftY);
+    store?.put('mouseWheelShiftX', this.wheelShiftX); store?.put('mouseWheelShiftY', this.wheelShiftY);
+  }
+  @Builder
+  Grip(group: number) {
+    Stack() {
+      Row().width(26).height(8).borderRadius(4).backgroundColor(this.movingGroup === group ? panelHeld : panelIdle)
+    }.width(gripWidth).height(gripHeight)
+      .position({ x: group === 0 ? this.pairLeft() + mouseButtonSize + 4 - gripWidth / 2 : this.wheelLeft() + (wheelWidth - gripWidth) / 2,
+        y: (group === 0 ? this.mouseButtonY() : this.wheelTop()) - gripHeight })
+      .accessibilityText(tr("按住 1 秒后拖动，可移动这组鼠标按键")).accessibilityLevel('yes')
+      .onTouch((event: TouchEvent) => this.gripTouch(event, group))
+  }
   @Builder
   MouseButtons() {
-    this.MouseButton(0, 10, this.mouseButtonY(), this.leftHeld)
-    this.MouseButton(2, 18 + mouseButtonSize, this.mouseButtonY(), this.rightHeld)
-    this.MouseButton(1, this.viewWidth - wheelWidth - mouseButtonSize - 16, this.wheelY0() + (wheelHeight - mouseButtonSize) / 2, this.middleHeld)
+    this.MouseButton(0)
+    this.MouseButton(2)
+    this.MouseButton(1)
+    this.Grip(0)
+    this.Grip(1)
     Column() {
       Stack() { Text('▲').fontSize(11).fontColor('#FFFFFF') }.width(wheelWidth).height(32)
         .accessibilityText(tr("向上滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, 1))
@@ -670,7 +738,7 @@ export struct MobileRemoteView {
         .accessibilityText(tr("向下滚动")).accessibilityLevel('yes').onTouch((event: TouchEvent) => this.wheelTouch(event, -1))
     }.width(wheelWidth).height(wheelHeight).borderRadius(wheelWidth / 2)
       .backgroundColor(this.wheelHeld ? panelHeld : panelIdle)
-      .position({ x: this.viewWidth - wheelWidth - 10, y: this.wheelY0() })
+      .position({ x: this.wheelLeft(), y: this.wheelTop() })
   }
   @Builder
   ToolbarItem(icon: string, label: string, active: boolean, action: () => void) {

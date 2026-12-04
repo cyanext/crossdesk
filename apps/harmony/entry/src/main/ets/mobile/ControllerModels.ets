@@ -338,6 +338,32 @@ export class NativeTouchInput {
 }
 
 export interface TouchPoint { x: number; y: number; }
+// A grip that moves a group of on-screen controls. It arms after a still hold, then the group follows the finger.
+export class GripDrag {
+  static readonly HOLD_MS: number = 1000;
+  private static readonly SLOP: number = 10;
+  armed: boolean = false;
+  private active: boolean = false;
+  private startX: number = 0;
+  private startY: number = 0;
+  private baseX: number = 0;
+  private baseY: number = 0;
+  // x and y are the finger in window coordinates, baseX and baseY the group's offset when the hold starts.
+  begin(x: number, y: number, baseX: number, baseY: number): void {
+    this.active = true; this.armed = false; this.startX = x; this.startY = y; this.baseX = baseX; this.baseY = baseY;
+  }
+  // Called when the hold time is up. True when the grip armed.
+  arm(): boolean { if (!this.active || this.armed) return false; this.armed = true; return true; }
+  // The group's new offset while armed. Sliding away before the grip arms gives the hold up.
+  move(x: number, y: number): TouchPoint | undefined {
+    if (!this.active) return undefined;
+    if (this.armed) return { x: this.baseX + x - this.startX, y: this.baseY + y - this.startY };
+    if (Math.hypot(x - this.startX, y - this.startY) > GripDrag.SLOP) this.active = false;
+    return undefined;
+  }
+  // True when the group was moved and its place should be saved.
+  end(): boolean { const moved = this.active && this.armed; this.active = this.armed = false; return moved; }
+}
 export class TouchInput {
   private static readonly PINCH_SLOP: number = 4;
   // 手指点按时的自然抖动常超过 4vp，被误判为拖拽；按 Android 触摸阈值 8dp 左右放宽到 10vp

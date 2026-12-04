@@ -14,13 +14,20 @@ function load(name) {
     require: name => { if (name.startsWith('./')) return load(name.slice(2)); throw Error(name); } });
   return exports;
 }
-const { RemoteViewport, MouseInput, TouchInput, VideoSettings, NetworkStatistics, RecentPresence, asciiKey } = load('ControllerModels');
+const { RemoteViewport, MouseInput, TouchInput, GripDrag, VideoSettings, NetworkStatistics, RecentPresence, asciiKey } = load('ControllerModels');
 { // Remembered video choices: applied when valid, ignored when not, and capped at 60 fps without high frame rate support.
   const remembered = new VideoSettings(2, 1920); remembered.restore(2, 120);
   assert.deepEqual({ ...remembered.selection }, { quality: 2, frameRate: 120, preference: 2 });
   remembered.support(true, false); assert.equal(remembered.selection.frameRate, 60); assert.equal(remembered.selection.quality, 2);
   const fast = new VideoSettings(1, 1920); fast.restore(1, 144); fast.support(true, true); assert.equal(fast.selection.frameRate, 144);
   const broken = new VideoSettings(1, 1920); broken.restore(7, 45); assert.deepEqual({ ...broken.selection }, { quality: 1, frameRate: 30, preference: 1 });
+}
+{ // A grip moves its group only after the hold arms. Sliding away first gives the hold up.
+  const grip = new GripDrag();
+  grip.begin(100, 100, 5, -20); assert.equal(grip.move(104, 100), undefined); assert(grip.arm()); assert(!grip.arm());
+  assert.deepEqual({ ...grip.move(130, 90) }, { x: 35, y: -30 }); assert(grip.end()); assert.equal(grip.move(140, 90), undefined);
+  grip.begin(100, 100, 0, 0); grip.move(120, 100); assert(!grip.arm()); assert(!grip.end());
+  grip.begin(100, 100, 0, 0); assert(!grip.end()); assert(!grip.arm());
 }
 const viewport = new RemoteViewport(); viewport.fit(320, 200, 1920, 1080);
 assert.equal(viewport.baseHeight, 180); assert.equal(viewport.top(), 10);
