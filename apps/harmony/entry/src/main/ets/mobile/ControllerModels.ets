@@ -330,7 +330,8 @@ export class TouchInput {
   readonly mouse: MouseInput;
   constructor(viewport: RemoteViewport, mouse: MouseInput) { this.viewport = viewport; this.mouse = mouse; }
   cancel(): void { this.active = false; this.multi = true; this.mouse.release(); this.viewport.finish(); }
-  hold(): void { if (this.active && !this.multi && !this.moved && this.revision === this.mouse.revision && !this.mouse.held()) { this.mouse.aimVirtualPointer(); this.mouse.click(true); this.long = true; } }
+  // 按住不动 500ms 后进入待拖拽：之后移动才按下左键拖拽；原地松开则为右键
+  hold(): void { if (this.active && !this.multi && !this.moved && this.revision === this.mouse.revision && !this.mouse.held()) { this.mouse.aimVirtualPointer(); this.long = true; this.startX = this.lastX; this.startY = this.lastY; } }
   touch(points: TouchPoint[], kind: string): void {
     if (kind === 'cancel') { this.cancel(); return; }
     if (points.length >= 2) {
@@ -368,7 +369,7 @@ export class TouchInput {
     } else if (kind === 'move' && this.active && points.length) {
       const p = points[0];
       if (Math.hypot(p.x - this.startX, p.y - this.startY) > TouchInput.TAP_SLOP) this.moved = true;
-      if (this.moved && !this.relative && !this.long && this.revision === this.mouse.revision && !this.mouse.held()) this.mouse.gestureLeft(true);
+      if (this.moved && this.long && this.revision === this.mouse.revision && !this.mouse.held()) this.mouse.gestureLeft(true);
       if (this.mouse.virtualPointer) {
         if (this.moved) {
           if (!this.relative && !this.mouse.held()) {
@@ -387,8 +388,8 @@ export class TouchInput {
       }
       this.lastX = p.x; this.lastY = p.y;
     } else if (kind === 'up') {
-      if (this.active && !this.moved && !this.long && this.revision === this.mouse.revision) {
-        this.mouse.aimVirtualPointer(); this.mouse.click();
+      if (this.active && !this.moved && this.revision === this.mouse.revision) {
+        this.mouse.aimVirtualPointer(); this.mouse.click(this.long);
       }
       this.mouse.gestureLeft(false); this.active = false;
     }
