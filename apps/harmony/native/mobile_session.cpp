@@ -204,6 +204,17 @@ class MobileSession {
       else if (name == kFileFeedbackStream && s->files_) s->files_->Ack(bytes.data(), bytes.size());
       else if (name == kClipboardStream && bytes.size() <= kMaxClipboardBytes)
         s->Event({{"type", "clipboard"}, {"text", bytes}}, true);
+      else if (name == kMouseStream) {
+        // The host reports its cursor on the mouse stream. Only shape changes reach the UI, the pointer position stays local.
+        // A cursor the host has hidden keeps its last shape, because the phone always shows its pointer.
+        RemoteAction action{};
+        if (action.from_json(bytes)) {
+          const bool shown = action.type == cursor_state && action.cs.visible && action.cs.shape != RemoteCursorShape::none;
+          const int shape = shown ? static_cast<int>(action.cs.shape) : s->cursor_shape_;
+          FreeRemoteAction(action);
+          if (shape != s->cursor_shape_) { s->cursor_shape_ = shape; s->Event({{"type", "cursor"}, {"shape", shape}}, true); }
+        }
+      }
       else if (name == kControlStream) {
         if (s->trust_) {
           if (auto proof = s->trust_->ChallengeResponse(bytes, s->login_.substr(0, s->login_.find('@')),
@@ -274,7 +285,7 @@ class MobileSession {
   }
   void Disconnect(const std::string& reason) {
     const bool active = controller_ != nullptr;
-    Release(); game_pointer_ = {}; connected_=false; connecting_=false; ++video_generation_;
+    Release(); game_pointer_ = {}; cursor_shape_ = -1; connected_=false; connecting_=false; ++video_generation_;
     CancelPreview();
     if (controller_) {
       if (remote_.find(':') != std::string::npos) direct_.Stop();
@@ -509,7 +520,7 @@ class MobileSession {
   std::unique_ptr<mobile_controller::DeviceTrustIdentity> trust_;
   std::string server_,logs_,login_,controller_login_,remote_,directory_,preview_directory_,preview_path_,version_;
   std::vector<DisplayResolutionPreference> preferred_display_resolutions_;
-  int port_=9099,signal_status_=-1;
+  int port_=9099,signal_status_=-1,cursor_shape_=-1;
   uint64_t signal_generation_=0;
   mobile_controller::GameInput game_;
   mobile_controller::GamePointer game_pointer_;

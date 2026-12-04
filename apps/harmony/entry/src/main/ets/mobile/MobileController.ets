@@ -27,7 +27,7 @@ interface NativeEvent {
   type: string; session: number; connection?: number; status?: number; controller?: boolean; generation?: number;
   id?: string; identity?: string; message?: Object; report?: NetworkReport; width?: number; height?: number;
   detail?: string; frame?: number; latency?: number; latencyCount?: number; text?: string; reason?: string; name?: string; progress?: number;
-  sending?: boolean; path?: string; ok?: boolean; request?: number | string; latest?: string;
+  sending?: boolean; path?: string; ok?: boolean; request?: number | string; latest?: string; shape?: number;
 }
 export interface RemoteDisplay { name: string; }
 interface HostInfo { host_name: string; platform: string; app_version: string; supports_video_settings: boolean; supports_high_frame_rate?: boolean; supports_native_touch?: boolean; supports_relative_mouse?: boolean; supports_text_input?: boolean; displays: RemoteDisplay[]; display_resolutions?: ResolutionDisplay[]; }
@@ -44,6 +44,8 @@ export class MobileState {
   supportsNativeTouch: boolean = false;
   supportsRelativeMouse: boolean = false;
   supportsTextInput: boolean = false;
+  // RemoteCursorShape reported by the host, 0 is the arrow.
+  cursorShape: number = 0;
   trustFingerprint: string = '';
   changedHostKey: boolean = false;
   page: string = 'home';
@@ -370,7 +372,7 @@ export class MobileController {
     this.privacyScreen = new RemotePrivacyScreen(); this.syncPrivacy();
     this.state.supportsNativeTouch = false;
     this.state.supportsRelativeMouse = false;
-    this.state.supportsTextInput = false;
+    this.state.supportsTextInput = false; this.state.cursorShape = 0;
     this.state.connecting = this.state.ready = false; this.state.page = 'home'; this.state.modal = ''; this.state.password = '';
     this.state.receivedPath = this.state.receivedName = this.state.remoteClipboard = this.state.clipboardText = ''; this.remoteVersionRequest = 0;
     if (this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout); this.settingsTimeout = -1;
@@ -423,10 +425,10 @@ export class MobileController {
     const old = this.video.selection;
     const next: VideoValues = { quality: field === 0 ? value : old.quality, frameRate: field === 1 ? value : old.frameRate, preference: field === 2 ? value : old.preference };
     const id = this.video.begin(next); if (id < 0) return;
-    this.send({ op: 'videoSettings', quality: next.quality, frameRate: next.frameRate, preference: next.preference, request: id });
-    if (this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout);
     // The next session starts from this choice.
     this.store.put('videoQuality', next.quality); this.store.put('videoFrameRate', next.frameRate); this.setPreference(next.preference);
+    this.send({ op: 'videoSettings', quality: next.quality, frameRate: next.frameRate, preference: next.preference, request: id });
+    if (this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout);
     this.settingsTimeout = setTimeout(() => { this.video.expire(id); this.syncVideo(); }, 5000); this.syncVideo();
   }
   updateResolution(mode: ResolutionMode, displayId: number, displayKey: string): void {
@@ -633,6 +635,7 @@ export class MobileController {
       }
     } else if (e.type === 'network' && e.report) this.network.receive(e.report, this.now());
     else if (e.type === 'clipboard') this.state.remoteClipboard = e.text ?? '';
+    else if (e.type === 'cursor') this.state.cursorShape = e.shape ?? 0;
     else if (e.type === 'clipboardSent') this.toast(e.ok ? tr("已发送，请在远端粘贴") : tr("指令发送失败，请重试"));
     else if (e.type === 'feedback') this.toast(e.text ?? '');
     else if (e.type === 'file') {

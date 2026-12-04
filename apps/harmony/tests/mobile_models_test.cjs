@@ -38,8 +38,14 @@ assert(packets.every(p => p.flag === 0)); // Relative movement never drags.
 packets.length = 0; input('down', [[100,100]]); input('up'); assert.deepEqual(packets.map(p => p.flag), [1,2]);
 packets.length = 0; input('down', [[100,100]]); touch.hold(); input('up'); assert.deepEqual(packets.map(p => p.flag), [3,4]);
 touch.relative = false; packets.length = 0;
+// A plain slide only moves the pointer. A drag needs a long press first, and reports each step.
 input('down', [[100,100]]); input('move', [[120,100]]); input('move', [[400,300]]); input('up');
-assert.deepEqual(packets.map(p => p.flag), [0,1,0,0,2]); assert.equal(packets.at(-2).x, 1);
+assert.deepEqual(packets.map(p => p.flag), [0,0,0]); assert.equal(packets.at(-1).x, 1);
+const steps = []; touch.feedback = kind => steps.push(kind); packets.length = 0;
+input('down', [[100,100]]); touch.hold(); assert(touch.armed()); input('move', [[104,100]]); assert(touch.armed());
+input('move', [[130,100]]); assert(!touch.armed()); assert(mouse.gesture); input('move', [[160,100]]); input('up');
+assert.deepEqual(steps, ['hold', 'drag']); assert.deepEqual(packets.map(p => p.flag), [0,0,1,0,0,2]);
+touch.feedback = () => {};
 packets.length = 0;
 input('down', [[100,100]]); input('down', [[100,100],[200,100]]); input('move', [[80,100],[220,100]]);
 input('up', [[80,100]]); input('move', [[90,110]]); input('up');

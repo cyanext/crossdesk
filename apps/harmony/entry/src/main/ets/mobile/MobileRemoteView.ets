@@ -6,9 +6,11 @@ import { ResolutionMode, resolutionLabel } from './RemoteDisplayResolutions';
 import { MobileController, MobileState } from './MobileController';
 import { RemoteViewport, MouseInput, TouchInput, NativeTouchInput, TouchPoint, clamp, NetworkStatistics, Traffic, asciiKey, videoFrameRates } from './ControllerModels';
 import { MobileTheme, MobileSegment, MobileIcon, MobileIconButton } from './MobileWidgets';
+import { RemotePointer, remotePointerName, remotePointerHotspot } from './RemotePointer';
 import { MobileGamePad } from './MobileGamePad';
 import { RemoteSystemKeyboard } from './RemoteSystemKeyboard';
 import { window } from '@kit.ArkUI';
+import { vibrator } from '@kit.SensorServiceKit';
 
 interface KeyRow { keys: string[]; }
 interface WarningObstacle { x: number; y: number; width: number; height: number; }
@@ -73,6 +75,9 @@ export struct MobileRemoteView {
   @State private mouseVisible: boolean = true;
   @State private physicalCursor: boolean = false;
   @State private leftHeld: boolean = false;
+  // Long press armed, and touch drag in progress. Both change the pointer icon.
+  @State private armed: boolean = false;
+  @State private dragging: boolean = false;
   @State private rightHeld: boolean = false;
   @State private wheelHeld: boolean = false;
   @State private middleHeld: boolean = false;
@@ -100,6 +105,7 @@ export struct MobileRemoteView {
   aboutToAppear(): void {
     if (this.controller) { this.controller.releaseInput = () => this.release(); this.shortcutStore = new RemoteShortcuts(this.controller.store); }
     this.refreshShortcuts(); this.stateChanged();
+    this.touches.feedback = (kind: string) => { this.haptic(kind === 'drag'); this.syncGesture(); };
     this.imeWindow = this.controller?.platform.mainWindow();
     try { this.imeWindow?.on('keyboardHeightChange', this.imeListener); } catch { /* Bar stays at the bottom. */ }
   }
@@ -205,7 +211,7 @@ export struct MobileRemoteView {
   private release(): void {
     if (this.nativeInput.reset()) this.controller?.touchFrame([]);
     if (this.gameActive) this.gameReset++;
-    this.touches.cancel(); this.barTouches.clear(); this.leftHeld = this.rightHeld = this.wheelHeld = false; this.modifiers = [];
+    this.touches.cancel(); this.barTouches.clear(); this.leftHeld = this.rightHeld = this.wheelHeld = false; this.modifiers = []; this.armed = this.dragging = false;
     if (this.longTimer >= 0) clearTimeout(this.longTimer); this.longTimer = -1;
   }
   private fit(): void { this.viewport.fit(this.viewWidth, this.viewHeight, this.state.width, this.state.height); this.applyViewport(); }
@@ -216,6 +222,20 @@ export struct MobileRemoteView {
   }
   private updateCursor(): void {
     this.cursorX = this.viewport.left() + this.mouse.x * this.viewport.width(); this.cursorY = this.viewport.top() + this.mouse.y * this.viewport.height();
+  }
+  private syncGesture(): void { this.armed = this.touches.armed(); this.dragging = this.mouse.gesture; }
+  // A short tick when a long press arms, a firmer one when the drag starts.
+  private haptic(strong: boolean): void {
+    try {
+      vibrator.startVibration({ type: 'preset', effectId: strong ? 'haptic.effect.hard' : 'haptic.effect.sharp', count: 1 }, { usage: 'touch' })
+        .catch(() => { vibrator.startVibration({ type: 'time', duration: strong ? 30 : 15 }, { usage: 'touch' }).catch(() => {}); });
+    } catch { /* No vibrator on this device. */ }
+  }
+  // The remote shape wins unless it is the plain arrow, so a resize drag keeps its arrows.
+  private pointerIcon(): string {
+    const icon = remotePointerName(this.state.cursorShape);
+    if (icon !== 'cursor' && icon !== 'cursor_grab') return icon;
+    return this.dragging || this.leftHeld ? 'cursor_grabbing' : this.armed ? 'cursor_grab' : icon;
   }
   private touch(event: TouchEvent): void {
     if (event.source === SourceType.Mouse) return;
@@ -233,7 +253,7 @@ export struct MobileRemoteView {
     }
     if (kind === 'up' || kind === 'cancel' || event.touches.length > 1) { if (this.longTimer >= 0) clearTimeout(this.longTimer); this.longTimer = -1; }
     this.physicalCursor = false;
-    this.touches.touch(event.touches.map((t: TouchObject): TouchPoint => ({ x: t.x, y: t.y })), kind); this.applyViewport();
+    this.touches.touch(event.touches.map((t: TouchObject): TouchPoint => ({ x: t.x, y: t.y })), kind); this.applyViewport(); this.syncGesture();
   }
   private physicalMouse(event: MouseEvent): void {
     this.physicalCursor = true;
@@ -713,8 +733,9 @@ export struct MobileRemoteView {
         }
       }
       if (!this.gameActive || !this.state.supportsRelativeMouse) {
-        MobileIcon({ name: 'cursor', iconExtent: 24, color: '#000000' })
-          .position({ x: this.cursorX - 1, y: this.cursorY - 1 }).hitTestBehavior(HitTestMode.None)
+        RemotePointer({ name: this.pointerIcon(), extent: 24 })
+          .position({ x: this.cursorX - remotePointerHotspot(this.pointerIcon(), 24)[0], y: this.cursorY - remotePointerHotspot(this.pointerIcon(), 24)[1] })
+          .hitTestBehavior(HitTestMode.None)
       }
       if (this.state.ready && this.state.privacyWarning) { this.PrivacyWarning() }
       if (this.menu) { Column() {}.width('100%').height('100%').onClick(() => this.menu = '') }

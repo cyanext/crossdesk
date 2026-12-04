@@ -343,7 +343,11 @@ export class TouchInput {
   constructor(viewport: RemoteViewport, mouse: MouseInput) { this.viewport = viewport; this.mouse = mouse; }
   cancel(): void { this.active = false; this.multi = true; this.mouse.release(); this.viewport.finish(); }
   // 按住不动 500ms 后进入待拖拽：之后移动才按下左键拖拽；原地松开则为右键
-  hold(): void { if (this.active && !this.multi && !this.moved && this.revision === this.mouse.revision && !this.mouse.held()) { this.mouse.aimVirtualPointer(); this.long = true; this.startX = this.lastX; this.startY = this.lastY; } }
+  // Reports 'hold' when a long press arms and 'drag' when the armed press starts dragging.
+  feedback: (kind: string) => void = () => {};
+  // True while a long press waits for either a slide (drag) or a release (right click).
+  armed(): boolean { return this.active && this.long && !this.moved && !this.mouse.gesture; }
+  hold(): void { if (this.active && !this.multi && !this.moved && this.revision === this.mouse.revision && !this.mouse.held()) { this.mouse.aimVirtualPointer(); this.long = true; this.startX = this.lastX; this.startY = this.lastY; this.feedback('hold'); } }
   touch(points: TouchPoint[], kind: string): void {
     if (kind === 'cancel') { this.cancel(); return; }
     if (points.length >= 2) {
@@ -381,7 +385,7 @@ export class TouchInput {
     } else if (kind === 'move' && this.active && points.length) {
       const p = points[0];
       if (Math.hypot(p.x - this.startX, p.y - this.startY) > TouchInput.TAP_SLOP) this.moved = true;
-      if (this.moved && this.long && this.revision === this.mouse.revision && !this.mouse.held()) this.mouse.gestureLeft(true);
+      if (this.moved && this.long && this.revision === this.mouse.revision && !this.mouse.held() && !this.mouse.gesture) { this.mouse.gestureLeft(true); this.feedback('drag'); }
       if (this.mouse.virtualPointer) {
         if (this.moved) {
           if (!this.relative && !this.mouse.held()) {
