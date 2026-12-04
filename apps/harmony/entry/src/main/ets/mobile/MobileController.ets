@@ -30,7 +30,7 @@ interface NativeEvent {
   sending?: boolean; path?: string; ok?: boolean; request?: number | string; latest?: string;
 }
 export interface RemoteDisplay { name: string; }
-interface HostInfo { host_name: string; platform: string; app_version: string; supports_video_settings: boolean; supports_high_frame_rate?: boolean; supports_native_touch?: boolean; supports_relative_mouse?: boolean; displays: RemoteDisplay[]; display_resolutions?: ResolutionDisplay[]; }
+interface HostInfo { host_name: string; platform: string; app_version: string; supports_video_settings: boolean; supports_high_frame_rate?: boolean; supports_native_touch?: boolean; supports_relative_mouse?: boolean; supports_text_input?: boolean; displays: RemoteDisplay[]; display_resolutions?: ResolutionDisplay[]; }
 interface SettingAck { quality: number; frame_rate: number; preference: number; request_id: number; accepted: boolean; }
 interface ServiceStatus { available: boolean; interactive_stage?: string; }
 interface VideoCodecStatus { encoder: string; }
@@ -43,6 +43,7 @@ interface TrustInfo { pairing: string; fingerprint: string; }
 export class MobileState {
   supportsNativeTouch: boolean = false;
   supportsRelativeMouse: boolean = false;
+  supportsTextInput: boolean = false;
   trustFingerprint: string = '';
   changedHostKey: boolean = false;
   page: string = 'home';
@@ -368,6 +369,7 @@ export class MobileController {
     this.privacyScreen = new RemotePrivacyScreen(); this.syncPrivacy();
     this.state.supportsNativeTouch = false;
     this.state.supportsRelativeMouse = false;
+    this.state.supportsTextInput = false;
     this.state.connecting = this.state.ready = false; this.state.page = 'home'; this.state.modal = ''; this.state.password = '';
     this.state.receivedPath = this.state.receivedName = this.state.remoteClipboard = this.state.clipboardText = ''; this.remoteVersionRequest = 0;
     if (this.settingsTimeout >= 0) clearTimeout(this.settingsTimeout); this.settingsTimeout = -1;
@@ -395,6 +397,19 @@ export class MobileController {
   text(text: string): void {
     if (text.length > 2048 || Array.from(text).some((c: string) => asciiKey(c) === 0)) { this.toast(tr("中文等文本请通过剪贴板发送，再点击粘贴")); return; }
     for (const c of text) { const code = asciiKey(c); this.chord(code & 255, code & 256 ? [16] : []); }
+  }
+  // Committed IME text. Hosts with text_input type it as Unicode, so Chinese needs no remote IME.
+  inputText(text: string): void {
+    if (!text || !this.state.ready || !this.state.consent || this.state.modal === 'privacyUnlock') return;
+    if (!this.state.supportsTextInput) { this.text(text); return; }
+    let chunk = '', bytes = 0;
+    for (const c of Array.from(text.replace(/\0/g, ''))) {
+      const point = c.codePointAt(0) ?? 0;
+      const size = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+      if (bytes + size > 16000) { this.send({ op: 'text', text: chunk, connection: this.connection }); chunk = ''; bytes = 0; }
+      chunk += c; bytes += size;
+    }
+    if (chunk) this.send({ op: 'text', text: chunk, connection: this.connection });
   }
   setRelative(value: boolean): void { this.release(); this.state.relative = value; this.store.put('relative', value); }
   mute(): void { this.state.muted = !this.state.muted; this.platform.setMuted(this.state.muted); this.send({ op: 'mute', muted: this.state.muted }); }
@@ -686,6 +701,7 @@ export class MobileController {
       const info = message.host_info;
       this.state.supportsNativeTouch = info.supports_native_touch === true;
       this.state.supportsRelativeMouse = info.supports_relative_mouse === true;
+      this.state.supportsTextInput = info.supports_text_input === true;
       this.state.platform = info.platform; this.state.hostName = info.host_name;
       this.state.displays = Array.isArray(info.displays) ? info.displays.slice(0, 8) : [];
       this.resolutions.host(info.display_resolutions === undefined ? [] : info.display_resolutions); this.syncResolutions();

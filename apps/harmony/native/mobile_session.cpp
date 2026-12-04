@@ -393,6 +393,11 @@ class MobileSession {
         if (key<=0||key>255) return;
         const bool down=v.at("down").get<bool>(); if (down) keys_.insert(key); else keys_.erase(key);
         RemoteAction a{}; a.type=keyboard; a.k={size_t(key),0,false,down?key_down:key_up}; Send(a,kKeyboardStream);
+      } else if (op=="text") {
+        if (v.at("connection").get<uint64_t>() != connection_) return;
+        const auto& text = v.at("text").get_ref<const std::string&>();
+        if (text.empty() || text.size() > kMaxTextInputBytes || text.find('\0') != std::string::npos) return;
+        RemoteAction a{}; a.type=text_input; a.text=text; Send(a,kKeyboardStream);
       } else if (op=="chord") {
         if (v.at("connection").get<uint64_t>() != connection_) return;
         const int key=v.at("code").get<int>();

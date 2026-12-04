@@ -7,6 +7,8 @@ import { MobileController, MobileState } from './MobileController';
 import { RemoteViewport, MouseInput, TouchInput, NativeTouchInput, TouchPoint, clamp, NetworkStatistics, Traffic, asciiKey, videoFrameRates } from './ControllerModels';
 import { MobileTheme, MobileSegment, MobileIcon, MobileIconButton } from './MobileWidgets';
 import { MobileGamePad } from './MobileGamePad';
+import { RemoteSystemKeyboard } from './RemoteSystemKeyboard';
+import { window } from '@kit.ArkUI';
 
 interface KeyRow { keys: string[]; }
 interface WarningObstacle { x: number; y: number; width: number; height: number; }
@@ -14,6 +16,7 @@ const mouseBarWidth: number = 140;
 const mouseBarHeight: number = 68;
 const mousePointerLift: number = 24;
 const orbSize: number = 54;
+const systemBarHeight: number = 48;
 @Component
 export struct MobileRemoteView {
   @ObjectLink @Watch('stateChanged') state: MobileState;
@@ -41,6 +44,18 @@ export struct MobileRemoteView {
   @State private keyboardHeight: number = 220;
   @State private keyboard: boolean = false;
   @State private computerKeyboard: boolean = false;
+  // 系统键盘模式：调起手机自带输入法，选好的字整段发给被控端，可以直接打中文
+  @State private systemKeyboard: boolean = true;
+  @State private imeHeight: number = 0;
+  @State private windowHeight: number = 0;
+  private imeShown: boolean = false;
+  private imeWindow?: window.Window;
+  private imeListener: (height: number) => void = (height: number): void => this.imeChanged(height);
+  private system: RemoteSystemKeyboard = new RemoteSystemKeyboard({
+    text: (text: string) => this.controller?.inputText(text),
+    key: (code: number) => this.controller?.chord(code, []),
+    hidden: () => { if (this.keyboard && this.systemKeyboard) this.closeKeyboard(); }
+  });
   @State private shortcutPanel: boolean = false;
   @State private shortcutManager: boolean = false;
   @State private pinnedShortcuts: RemoteShortcut[] = [];
@@ -92,6 +107,61 @@ export struct MobileRemoteView {
   aboutToAppear(): void {
     if (this.controller) { this.controller.releaseInput = () => this.release(); this.shortcutStore = new RemoteShortcuts(this.controller.store); }
     this.refreshShortcuts(); this.stateChanged();
+    this.imeWindow = this.controller?.platform.mainWindow();
+    try { this.imeWindow?.on('keyboardHeightChange', this.imeListener); } catch { /* Bar stays at the bottom. */ }
+  }
+  private imeChanged(height: number): void {
+    const ui = this.getUIContext();
+    try { this.windowHeight = ui.px2vp(this.imeWindow?.getWindowProperties().windowRect.height ?? 0); } catch { this.windowHeight = 0; }
+    this.imeHeight = ui.px2vp(height);
+    if (height > 0) this.imeShown = true;
+    else if (this.imeShown) {
+      // The user hid the IME with its own button, the back gesture or by leaving the app.
+      this.imeShown = false;
+      if (this.keyboard && this.systemKeyboard) this.closeKeyboard();
+    }
+    this.systemBounds();
+  }
+  private openKeyboard(system: boolean): void {
+    this.menu = ''; this.modifiers = []; this.shift = false;
+    const floating = this.keyboard && !this.systemKeyboard;
+    this.systemKeyboard = system;
+    if (!system) {
+      this.system.close();
+      if (!floating) {
+        this.keyboardX = (this.viewWidth - this.keyboardWidth()) / 2; this.keyboardY = Math.max(8, this.viewHeight - this.keyboardHeight - 20);
+      }
+      this.keyboard = true; return;
+    }
+    this.shortcutPanel = false; this.computerKeyboard = false;
+    this.keyboard = true; this.imeShown = false; this.systemBounds();
+    let windowId: number | undefined = undefined;
+    try { windowId = this.imeWindow?.getWindowProperties().id; } catch { /* Use the focused window. */ }
+    this.system.open(windowId).then((ok: boolean) => {
+      if (ok || !this.keyboard || !this.systemKeyboard) return;
+      this.controller?.toast(tr("无法调出系统键盘"));
+      this.openKeyboard(false);
+    });
+  }
+  private closeKeyboard(): void {
+    this.system.close();
+    this.keyboard = false; this.modifiers = []; this.shift = false; this.imeShown = false;
+    this.viewport.setKeyboardBounds(); this.applyViewport();
+  }
+  private systemBarY(): number {
+    const imeTop = this.imeHeight > 0 && this.windowHeight > 0 ? this.windowHeight - this.imeHeight - this.viewGlobal.y : this.viewHeight;
+    return clamp(imeTop - systemBarHeight, 0, Math.max(0, this.viewHeight - systemBarHeight));
+  }
+  private systemBounds(): void {
+    if (!this.keyboard || !this.systemKeyboard) return;
+    const y = this.systemBarY();
+    this.viewport.setKeyboardBounds({ x: 0, y: y, width: this.viewWidth, height: this.viewHeight - y });
+    this.applyViewport();
+  }
+  private keyboardRect(): WarningObstacle {
+    if (this.systemKeyboard) { const y = this.systemBarY(); return { x: 0, y: y, width: this.viewWidth, height: this.viewHeight - y }; }
+    const kb = this.keyboardPosition();
+    return { x: kb.x, y: kb.y, width: this.keyboardWidth(), height: this.keyboardHeight };
   }
   private refreshShortcuts(): void { this.pinnedShortcuts = this.shortcutStore?.pinned(this.state.platform) ?? []; this.shortcutRevision++; }
   private sendShortcut(item: RemoteShortcut): void {
@@ -103,6 +173,8 @@ export struct MobileRemoteView {
   aboutToDisappear(): void {
     this.orbViewVisible = false;
     clearTimeout(this.orbTimer);
+    this.system.close();
+    try { this.imeWindow?.off('keyboardHeightChange', this.imeListener); } catch { /* Window already gone. */ }
     this.release(); if (this.controller) this.controller.releaseInput = () => {}; this.controller?.surface('0');
   }
   private stateChanged(): void {
@@ -118,6 +190,8 @@ export struct MobileRemoteView {
     }
     if (!this.state.supportsNativeTouch) this.nativeTouch = false;
     if (!this.state.ready) this.gameActive = false;
+    // A dialog's own text field takes over the IME, so leave system keyboard mode first.
+    if (this.keyboard && this.systemKeyboard && (!this.state.ready || this.state.modal)) this.closeKeyboard();
     if (!this.state.ready || this.state.modal === 'privacyUnlock') this.shortcutManager = false;
     if (this.shortcutPlatform !== this.state.platform) {
       this.shortcutPlatform = this.state.platform; this.shortcutManager = false; this.refreshShortcuts();
@@ -161,10 +235,10 @@ export struct MobileRemoteView {
     const x = this.viewport.left() + target.x * this.viewport.width();
     let y = this.viewport.top() + target.y * this.viewport.height();
     if (this.keyboard) {
-      const kb = this.keyboardPosition();
-      if (x < kb.x + this.keyboardWidth() && x + mouseBarWidth > kb.x &&
-        y < kb.y + this.keyboardHeight && y + height > kb.y) {
-        const next = kb.y >= height + 6 ? kb.y - height - 6 : Math.min(maxY, kb.y + this.keyboardHeight + 6);
+      const kb = this.keyboardRect();
+      if (x < kb.x + kb.width && x + mouseBarWidth > kb.x &&
+        y < kb.y + kb.height && y + height > kb.y) {
+        const next = kb.y >= height + 6 ? kb.y - height - 6 : Math.min(maxY, kb.y + kb.height + 6);
         this.viewport.offsetY += next - y; y = next;
       }
     }
@@ -281,7 +355,7 @@ export struct MobileRemoteView {
     this.wheelHeld = this.barTouches.has(1);
   }
   private action(index: number): void {
-    if (index === 0) { this.keyboard = !this.keyboard; this.menu = ''; this.modifiers = []; if (this.keyboard) { this.keyboardX = (this.viewWidth - this.keyboardWidth()) / 2; this.keyboardY = Math.max(8, this.viewHeight - this.keyboardHeight - 20); } }
+    if (index === 0) { if (this.keyboard) this.closeKeyboard(); else this.openKeyboard(this.systemKeyboard); this.menu = ''; }
     if (index === 1) this.controller?.setRelative(!this.state.relative);
     if (index === 12) { this.release(); this.nativeTouch = !this.nativeTouch; }
     if (index === 2) {
@@ -297,7 +371,7 @@ export struct MobileRemoteView {
     if (index === 9) { this.state.modal = 'clipboard'; this.menu = ''; }
     if (index === 10) this.controller?.togglePrivacy();
     if (index === 11 && this.state.ready) {
-      this.controller?.release(); this.keyboard = false; this.menu = ''; this.gameActive = !this.gameActive;
+      this.controller?.release(); this.closeKeyboard(); this.menu = ''; this.gameActive = !this.gameActive;
     }
     this.applyViewport();
   }
@@ -337,10 +411,7 @@ export struct MobileRemoteView {
     const videoBottom = this.videoTop + this.videoHeight * (1 + this.zoom) / 2;
     let y = this.state.hasFrame ? Math.min(videoBottom + gap, lowest) : lowest;
     const obstacles: WarningObstacle[] = [{ x: this.orbX(), y: this.orbY, width: orbSize, height: orbSize }];
-    if (this.keyboard) {
-      const kb = this.keyboardPosition();
-      obstacles.push({ x: kb.x, y: kb.y, width: this.keyboardWidth(), height: this.keyboardHeight });
-    }
+    if (this.keyboard) obstacles.push(this.keyboardRect());
     if (this.mouseBarGlobal) {
       obstacles.push({ x: this.mouseBarGlobal.x - this.viewGlobal.x, y: this.mouseBarGlobal.y - this.viewGlobal.y,
         width: mouseBarWidth, height: mouseBarHeight });
@@ -520,7 +591,7 @@ export struct MobileRemoteView {
         }.width('100%')
       }.constraintSize({ maxHeight: Math.max(48, this.viewHeight - 132) }).width('100%').scrollBar(BarState.Off)
       Button(tr("断开连接"), { type: ButtonType.Normal }).fontSize(14).fontColor(Color.White).width('100%').height(34).borderRadius(8).backgroundColor(MobileTheme.red)
-        .onClick(() => { this.release(); this.state.modal = 'disconnect'; this.menu = ''; this.keyboard = false; })
+        .onClick(() => { this.release(); this.state.modal = 'disconnect'; this.menu = ''; this.closeKeyboard(); })
     }.padding(12).width(this.menuWidth()).backgroundColor(Color.White).borderRadius(18)
       .border({ width: 0.5, color: MobileTheme.line }).shadow({ radius: 24, color: '#33000000', offsetY: 6 })
       .onAreaChange((_old: Area, next: Area) => this.menuHeight = Number(next.height))
@@ -553,7 +624,8 @@ export struct MobileRemoteView {
         }
         Button('•••', { type: ButtonType.Normal }).width(44).height(44).padding(0).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
           .accessibilityText(tr('更多快捷键')).onClick(() => { this.shortcutPanel = !this.shortcutPanel; this.modifiers = []; })
-        MobileIconButton({ icon: 'close', label: tr('收起键盘'), iconExtent: 44, iconSize: 20, buttonFill: '#D1D6DE', action: () => { this.keyboard = false; this.modifiers = []; } })
+        MobileIconButton({ icon: 'keyboard', label: tr('系统键盘'), iconExtent: 44, iconSize: 20, buttonFill: '#D1D6DE', action: () => this.openKeyboard(true) })
+        MobileIconButton({ icon: 'close', label: tr('收起键盘'), iconExtent: 44, iconSize: 20, buttonFill: '#D1D6DE', action: () => this.closeKeyboard() })
       }.width('100%').height(44)
       if (this.shortcutPanel) {
         Column() {
@@ -586,7 +658,27 @@ export struct MobileRemoteView {
           width: Number(next.width), height: this.keyboardHeight });
         this.applyViewport();
       })
-      .onDisAppear(() => { this.viewport.setKeyboardBounds(); this.applyViewport(); })
+      .onDisAppear(() => { if (!this.keyboard) { this.viewport.setKeyboardBounds(); this.applyViewport(); } })
+  }
+  @Builder
+  SystemKeyboardBar() {
+    Row({ space: 2 }) {
+      Button('⌘', { type: ButtonType.Normal }).width(44).height(44).fontSize(15).padding(0).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
+        .accessibilityText(tr('电脑键盘')).onClick(() => { this.computerKeyboard = true; this.openKeyboard(false); })
+      Scroll() {
+        Row({ space: 4 }) {
+          ForEach(this.pinnedShortcuts, (item: RemoteShortcut) => {
+            Button(item.title(), { type: ButtonType.Normal }).height(44).constraintSize({ minWidth: 44 }).fontSize(13)
+              .padding({ left: 10, right: 10 }).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
+              .accessibilityText(`${item.title()}, ${item.chord()}`).onClick(() => this.sendShortcut(item))
+          }, (item: RemoteShortcut) => item.id)
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1)
+      Button('•••', { type: ButtonType.Normal }).width(44).height(44).padding(0).fontColor(MobileTheme.ink).backgroundColor(Color.Transparent)
+        .accessibilityText(tr('更多快捷键')).onClick(() => { this.openKeyboard(false); this.shortcutPanel = true; })
+      MobileIconButton({ icon: 'close', label: tr('收起键盘'), iconExtent: 44, iconSize: 20, buttonFill: '#D1D6DE', action: () => this.closeKeyboard() })
+    }.width(this.viewWidth).height(systemBarHeight).padding({ left: 4, right: 4 }).backgroundColor('#D1D6DE')
+      .position({ x: 0, y: this.systemBarY() })
   }
   @Builder
   MouseBar() {
@@ -675,7 +767,7 @@ export struct MobileRemoteView {
       }
       if (this.state.ready && this.state.privacyWarning) { this.PrivacyWarning() }
       if (this.menu) { Column() {}.width('100%').height('100%').onClick(() => this.menu = '') }
-      if (this.keyboard) { this.Keyboard() }
+      if (this.keyboard) { if (this.systemKeyboard) { this.SystemKeyboardBar() } else { this.Keyboard() } }
       if (this.showMouseBar()) { this.MouseBar() }
       if (this.menu) { this.Menu() }
       Stack() {
@@ -703,6 +795,7 @@ export struct MobileRemoteView {
         if (this.orbDragX !== undefined) this.orbDragX = clamp(this.orbDragX, 0, this.viewWidth - orbSize);
         this.orbY = clamp(this.orbY, 8, this.viewHeight - orbSize - 8);
         this.keyboardX = clamp(this.keyboardX, 8, this.viewWidth - this.keyboardWidth() - 8);
+        this.systemBounds();
       })
   }
 }

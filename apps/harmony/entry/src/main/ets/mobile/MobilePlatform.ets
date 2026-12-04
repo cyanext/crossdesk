@@ -118,6 +118,9 @@ export class MobilePlatform {
     this.pipActive = false;
     try { await this.pip?.stopPiP(); } catch { /* Already restored or closed. */ }
   }
+  mainWindow(): window.Window | undefined {
+    try { return this.context.windowStage.getMainWindowSync(); } catch { return undefined; }
+  }
   dispose(): void { this.disconnect(); try { backgroundTaskManager.off('continuousTaskCancel', this.backgroundCancelled); } catch {} }
   disconnect(): void {
     this.autoLandscape = false;
