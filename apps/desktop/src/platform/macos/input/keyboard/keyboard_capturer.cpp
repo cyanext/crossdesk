@@ -374,6 +374,11 @@ int PlatformKeyboardCapturer::SendKeyboardCommand(int key_code, bool is_down,
         cg_key_code == kVK_DownArrow || cg_key_code == kVK_UpArrow) {
       flags |= kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn;
     }
+    // Physical function keys carry the Fn flag. macOS matches system shortcuts
+    // such as Show Desktop (F11) against it.
+    if (IsFunctionKey(cg_key_code)) {
+      flags |= kCGEventFlagMaskSecondaryFn;
+    }
     CGEventSetFlags(event, flags);
     CGEventSetIntegerValueField(event, kCGEventSourceUserData,
                                kCrossDeskInjectedEvent);
