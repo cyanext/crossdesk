@@ -150,14 +150,33 @@ export class MouseInput {
     if (left) this.left = down; else this.right = down;
     this.sendChanges(previous);
   }
-  click(right: boolean = false): void { if (!this.held() && (this.physical & (right ? 2 : 1)) === 0) { this.send(right ? 3 : 1); this.send(right ? 4 : 2); } }
-  scroll(delta: number, horizontal: boolean = false): void { if (delta !== 0) this.sender(this.x, this.y, horizontal ? 8 : 7, delta > 0 ? 1 : -1); }
+  // How long a tap keeps the button down. An app that starts a window drag on the press misses a release that arrives in the same instant.
+  clickHoldMs: number = 80;
+  // The release a tap still owes: its flag (0 when none), where it goes, and the timer that sends it.
+  private owedFlag: number = 0;
+  private owedX: number = 0;
+  private owedY: number = 0;
+  private owedTimer: number = -1;
+  // Sends the owed release now. Every other packet goes through here first, so the order stays press, release, next action.
+  flush(): void {
+    if (this.owedFlag === 0) return;
+    const flag = this.owedFlag; this.owedFlag = 0; clearTimeout(this.owedTimer); this.sender(this.owedX, this.owedY, flag, 0);
+  }
+  click(right: boolean = false): void {
+    if (this.held() || (this.physical & (right ? 2 : 1)) !== 0) return;
+    this.send(right ? 3 : 1);
+    if (this.clickHoldMs <= 0) { this.send(right ? 4 : 2); return; }
+    this.owedFlag = right ? 4 : 2; this.owedX = this.x; this.owedY = this.y;
+    this.owedTimer = setTimeout(() => this.flush(), this.clickHoldMs);
+  }
+  scroll(delta: number, horizontal: boolean = false): void { if (delta !== 0) { this.flush(); this.sender(this.x, this.y, horizontal ? 8 : 7, delta > 0 ? 1 : -1); } }
   release(): void {
+    this.flush();
     const previous = this.buttons();
     this.physical = 0; this.gesture = this.left = this.right = false;
     this.sendChanges(previous); this.revision++;
   }
-  private send(flag: number): void { this.sender(this.x, this.y, flag, 0); }
+  private send(flag: number): void { this.flush(); this.sender(this.x, this.y, flag, 0); }
 }
 export const videoFrameRates: number[] = [30, 60, 120, 144];
 export interface VideoValues { quality: number; frameRate: number; preference: number; }

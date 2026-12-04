@@ -31,6 +31,14 @@ viewport.zoom(.00001, 160, 100); assert.equal(viewport.scale, 1); assert.equal(v
 assert(!viewport.contains(100, 0)); assert.equal(viewport.x(-100), 0);
 const packets = [];
 const mouse = new MouseInput((x, y, flag, wheel) => packets.push({ x, y, flag, wheel }));
+{ // A tap holds the button briefly. The release goes out on its own, or ahead of whatever is sent next, at the tapped position.
+  const sent = [], held = new MouseInput((x, y, flag) => sent.push({ x, y, flag }));
+  held.click(); assert.deepEqual(sent.map(p => p.flag), [1]);
+  held.move(.8, .8); assert.deepEqual(sent.map(p => p.flag), [1,2,0]); assert.equal(sent[1].x, .5); assert.equal(sent[2].x, .8);
+  held.click(true); held.click(); assert.deepEqual(sent.slice(3).map(p => p.flag), [3,4,1]);
+  held.release(); assert.deepEqual(sent.slice(3).map(p => p.flag), [3,4,1,2]); held.flush(); assert.equal(sent.length, 7);
+}
+mouse.clickHoldMs = 0;
 const touch = new TouchInput(viewport, mouse);
 function input(kind, points = []) { if (kind === 'down') touch.begin(); touch.touch(points.map(([x,y]) => ({x,y})), kind); }
 input('down', [[100,100]]); input('move', [[120,100]]); input('up');
