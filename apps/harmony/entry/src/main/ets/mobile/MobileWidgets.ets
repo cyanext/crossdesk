@@ -22,6 +22,9 @@ export struct MobileIcon {
       case 'cursor': return ['M1 1L1 13L5 10L9 17L12 15L8 9L15 9Z'];
       // The 1 vp inset puts the tip on the virtual mouse target after positioning.
       case 'virtual_cursor': return ['M1 1L2 17L6 13L10 20L13 18L9 11L16 11Z'];
+      case 'windows': return ["M3.5 4.5h7v6h-7zM13.5 4.5h7v6h-7zM3.5 13.5h7v6h-7zM13.5 13.5h7v6h-7z"];
+      case 'desktop': return ["M3 4h18v13H3z", "M8 21h8M12 17v4", "M6 7.5h2.5M6 10.5h2.5"];
+      case 'actions': return ["M6 4h12a3 3 0 0 1 0 6H6a3 3 0 0 1 0-6z", "M6 14h12a3 3 0 0 1 0 6H6a3 3 0 0 1 0-6z"];
       case 'folder': return ["M2 19V5h7l3 3h10v11z"];
       case 'gamepad': return ["M2 16L4 7L7 5H17L20 7L22 16L20 19L17 18L14 15H10L7 18L4 19Z", "M6 10h4M8 8v4M15 11h.01M18 9h.01"];
       case 'keyboard': return ["M5.0 5.0H19.0Q22.0 5.0 22.0 8.0V16.0Q22.0 19.0 19.0 19.0H5.0Q2.0 19.0 2.0 16.0V8.0Q2.0 5.0 5.0 5.0Z", "M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 16h10"];
