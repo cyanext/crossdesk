@@ -733,8 +733,8 @@ export struct MobileRemoteView {
         }
       }
       if (!this.gameActive || !this.state.supportsRelativeMouse) {
-        RemotePointer({ name: this.pointerIcon(), extent: 24 })
-          .position({ x: this.cursorX - remotePointerHotspot(this.pointerIcon(), 24)[0], y: this.cursorY - remotePointerHotspot(this.pointerIcon(), 24)[1] })
+        RemotePointer({ name: this.pointerIcon() })
+          .position({ x: this.cursorX - remotePointerHotspot(this.pointerIcon())[0], y: this.cursorY - remotePointerHotspot(this.pointerIcon())[1] })
           .hitTestBehavior(HitTestMode.None)
       }
       if (this.state.ready && this.state.privacyWarning) { this.PrivacyWarning() }
